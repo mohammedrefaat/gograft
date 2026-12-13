@@ -208,11 +208,11 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${VERIFY_TAG#v}"
-          for attempt in 1 2 3; do
-            if npx --yes "gograft@${VERSION}" version; then
+          for attempt in $(seq 1 12); do
+            if npx --yes --prefer-online "gograft@${VERSION}" version; then
               exit 0
             fi
-            echo "Attempt ${attempt} failed; waiting 10s for npm registry propagation..."
-            sleep 10
+            echo "Attempt ${attempt}/12 failed; waiting 15s for npm registry propagation..."
+            sleep 15
           done
-          npx --yes "gograft@${VERSION}" version
+          npx --yes --prefer-online "gograft@${VERSION}" version

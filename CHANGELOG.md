@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **Go Toolchain Upgrade (`1.27.5`)**: Bumped `go.mod` and docs minimum Go toolchain from `1.27.4` to `1.27.5` to remediate stdlib vulnerabilities `GO-2026-7052` (`net/http/internal/http2`) and `GO-2026-7038` (`encoding/json`) reported by `govulncheck`.
 
+### Fixed
+- **Unix Installer Checksum Matching (`packaging/install.sh`)**: Switched `checksums.txt` lookup from substring `grep -F` to exact filename matching (`awk '$2 == file'`) so `.sbom.json` lines in GoReleaser `checksums.txt` no longer fail `sha256sum -c` / `shasum -c`.
+- **Live npm Smoke Verification (`release.yml`)**: Extended `verify-live-npm` retry window (12 × 15s with `--prefer-online`) to tolerate npm registry CDN propagation lag immediately after `publish-npm`.
+
 ## [0.1.1] - 2026-12-10
 
 ### Added

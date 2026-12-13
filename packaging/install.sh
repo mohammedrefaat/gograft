@@ -146,10 +146,15 @@ fi
 echo "Verifying SHA-256 checksum..."
 (
   cd "$TMP_DIR"
+  CHECKSUM_LINE="$(awk -v file="${ARTIFACT}" '$2 == file { print; exit }' checksums.txt)"
+  if [ -z "$CHECKSUM_LINE" ]; then
+    echo "error: SHA-256 checksum for ${ARTIFACT} not found in checksums.txt" >&2
+    exit 1
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
-    grep -F "  ${ARTIFACT}" checksums.txt | sha256sum -c -
+    printf '%s\n' "$CHECKSUM_LINE" | sha256sum -c -
   elif command -v shasum >/dev/null 2>&1; then
-    grep -F "  ${ARTIFACT}" checksums.txt | shasum -a 256 -c -
+    printf '%s\n' "$CHECKSUM_LINE" | shasum -a 256 -c -
   else
     echo "error: neither sha256sum nor shasum is installed" >&2
     exit 1

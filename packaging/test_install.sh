@@ -139,8 +139,8 @@ if [ -e "${INSTALL_DIR}/gograft" ]; then
   exit 1
 fi
 
-# 3. Successful verified installation (Cosign + SHA-256)
-printf '%s  %s\n' "$REAL_HASH" "$ARTIFACT" > "${MOCK_RELEASE}/checksums.txt"
+# 3. Successful verified installation (Cosign + SHA-256, ignoring .sbom.json substring matches)
+printf '%s  %s\n%s  %s.sbom.json\n' "$REAL_HASH" "$ARTIFACT" "$BAD_HASH" "$ARTIFACT" > "${MOCK_RELEASE}/checksums.txt"
 PATH="${BIN_PASS}:${PATH}" GOGRAFT_BASE_URL="$BASE_URL" \
   bash "$INSTALL_SH" --version 0.1.0 --install-dir "$INSTALL_DIR" >/dev/null
 
