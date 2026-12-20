@@ -125,6 +125,9 @@ func runCLIWithIO(stdin io.Reader, stdout, stderr io.Writer, args []string) erro
 	case "gate":
 		cmdErr = runGate(global, subArgs, stdout, stderr)
 
+	case "audit":
+		cmdErr = runAudit(global, subArgs, stdout, stderr)
+
 	case "shadow":
 		cmdErr = runShadow(global, subArgs, stdout, stderr)
 
@@ -254,6 +257,7 @@ Available Commands:
   report      Generate comprehensive Markdown/JSON scorecard report for a unit
   map         List functions in a unit and display porting and routing status
   gate        Execute Quality Gate pipeline
+  audit       Run Go security rules and legacy secret scans (console/json/sarif)
   shadow      Run front door in shadow mode on real traffic
   cutover     Switch primary traffic to verified Go unit
   lift        Remove fallback wrappers and finalize modernization

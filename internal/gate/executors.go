@@ -19,6 +19,8 @@ func DefaultExecutors(allowMissing bool) map[string]CheckExecutor {
 		CheckGolangciLint: defaultGolangciLintExecutor(allowMissing),
 		CheckRace:         defaultRaceExecutor(allowMissing),
 		CheckGovulncheck:  defaultGovulncheckExecutor(allowMissing),
+		CheckSecurity:     NewSecurityExecutor(false, false),
+		CheckGosec:        defaultGosecExecutor(allowMissing),
 	}
 }
 

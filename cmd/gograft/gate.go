@@ -28,6 +28,7 @@ Flags:
   --unit, -u <id>              Migration unit identifier (required)
   --profile, -p <profile>      Evidence profile ('replay' or 'full', default: '%s')
   --allow-missing-tools        Allow skipping checks when tools (e.g. staticcheck) are not installed
+  --security <mode>            Security check mode: 'advisory' (default), 'enforce', or 'strict'
   --scorecard, -s              Generate markdown scorecard report in .gograft/reports/
   --dir, -d <path>             Path to workspace repository root (default: '.')
   --json                       Output gate results as JSON
@@ -48,6 +49,7 @@ Exit Codes:
 	fs.StringVar(profile, "p", global.Profile, "Evidence profile (shorthand)")
 
 	allowMissingTools := fs.Bool("allow-missing-tools", false, "Allow missing linter/tool checks to be skipped")
+	securityMode := fs.String("security", "advisory", "Security check mode: advisory, enforce, or strict")
 
 	scorecard := fs.Bool("scorecard", false, "Generate scorecard report")
 	fs.BoolVar(scorecard, "s", false, "Generate scorecard report (shorthand)")
@@ -79,6 +81,12 @@ Exit Codes:
 		return exitErrorf(ExitCodeUsage, "failed to resolve directory path: %w", err)
 	}
 
+	switch strings.ToLower(strings.TrimSpace(*securityMode)) {
+	case "", "advisory", "enforce", "strict":
+	default:
+		return exitErrorf(ExitCodeUsage, "invalid --security mode %q (expected advisory, enforce, or strict)", *securityMode)
+	}
+
 	ctx := context.Background()
 	in := gate.Input{
 		UnitID:            *unitID,
@@ -86,6 +94,7 @@ Exit Codes:
 		AllowMissingTools: *allowMissingTools,
 		Dir:               absDir,
 		Scorecard:         *scorecard,
+		SecurityMode:      strings.ToLower(strings.TrimSpace(*securityMode)),
 	}
 
 	out, err := gate.Run(ctx, in)
@@ -136,6 +145,8 @@ func formatGateOutput(w io.Writer, out *gate.Output) {
 			tag = "[FAIL]"
 		case "skipped":
 			tag = "[SKIP]"
+		case "advisory":
+			tag = "[ADV]"
 		}
 		fmt.Fprintf(tw, "  %s %s\t%s\t%.2fms\n", tag, c.Name, c.Status, c.DurationMS)
 	}

@@ -49,19 +49,26 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	}
 
 	var checks []string
+	var profileChecks []string
 	switch adapterkit.EvidenceProfile(profile) {
 	case adapterkit.ProfileReplay:
 		checks = []string{gate.CheckReplay}
+		profileChecks = checks
 	case adapterkit.ProfileFull:
-		checks = gate.FullProfileChecks()
+		profileChecks = gate.FullProfileChecks()
+		checks = append(append([]string{}, profileChecks...), gate.CheckSecurity)
 	default:
 		return nil, fmt.Errorf("unsupported verification profile: %s", profile)
 	}
 
+	securityEnforce := in.SecurityMode == "enforce" || in.SecurityMode == "strict"
+	securityStrict := in.SecurityMode == "strict"
 	cfg := gate.Config{
 		Dir:               absDir,
 		Checks:            checks,
 		AllowMissingTools: in.AllowMissingTools,
+		SecurityEnforce:   securityEnforce,
+		SecurityStrict:    securityStrict,
 	}
 
 	start := time.Now()
@@ -81,6 +88,8 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 			statusStr = "fail"
 		case gate.StatusSkipped:
 			statusStr = "skipped"
+		case gate.StatusAdvisory:
+			statusStr = "advisory"
 		}
 
 		issues := c.Issues
@@ -115,7 +124,7 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		commitSHA = "0000000000000000000000000000000000000000"
 	}
 
-	passed := report.Passed && allRequiredChecksPassed(report, checks)
+	passed := report.Passed && allRequiredChecksPassed(report, profileChecks)
 
 	evidenceSaved := false
 	if passed {
@@ -126,7 +135,7 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 			CommitSHA:      commitSHA,
 			Profile:        adapterkit.EvidenceProfile(profile),
 			ProfileVersion: adapterkit.FullProfileVersionV110,
-			ProfileChecks:  checks,
+			ProfileChecks:  profileChecks,
 			VerifiedAt:     time.Now().UTC().Format(time.RFC3339),
 			VerifiedBy:     "agent",
 			Checks:         report.ToGateChecks(),

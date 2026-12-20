@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/audit"
 	"github.com/mohammedrefaat/gograft/internal/recorder"
 	"github.com/mohammedrefaat/gograft/internal/recorder/effects"
 	"github.com/mohammedrefaat/gograft/internal/recorder/fromtests"
@@ -109,6 +110,10 @@ Exit Codes:
 	store := state.NewStore(absPath)
 	if _, err := store.GetManifest(); err != nil {
 		return exitErrorf(ExitCodeInternal, "workspace not found at %s: run 'gograft init' first", absPath)
+	}
+
+	if secretReport, err := audit.ScanSecrets(absPath); err == nil && len(secretReport.Hits) > 0 {
+		audit.WriteSecretWarnings(stderr, secretReport)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
