@@ -24,16 +24,16 @@ func runCMDI(pass *analysis.Pass) (any, error) {
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	insp.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
-		var nameIdx, flagIdx, scriptIdx int
+		var nameIdx, startFlagIdx int
 		switch {
 		case isPkgFuncCall(pass.TypesInfo, call, "os/exec", "Command"):
-			nameIdx, flagIdx, scriptIdx = 0, 1, 2
+			nameIdx, startFlagIdx = 0, 1
 		case isPkgFuncCall(pass.TypesInfo, call, "os/exec", "CommandContext"):
-			nameIdx, flagIdx, scriptIdx = 1, 2, 3
+			nameIdx, startFlagIdx = 1, 2
 		default:
 			return
 		}
-		if len(call.Args) <= scriptIdx {
+		if len(call.Args) <= startFlagIdx+1 {
 			return
 		}
 
@@ -41,13 +41,22 @@ func runCMDI(pass *analysis.Pass) (any, error) {
 		if !ok || !isShellBinary(shellName) {
 			return
 		}
-		flagVal, ok := constStringValue(pass.TypesInfo, call.Args[flagIdx])
-		if !ok || !isShellCommandFlag(flagVal) {
-			return
-		}
 
-		if !isConstantString(pass.TypesInfo, call.Args[scriptIdx]) {
-			pass.Reportf(call.Pos(), "%s: shell %s invoked with %s and non-constant command argument", RuleCMDI, shellName, flagVal)
+		// Scan recognized shell options (e.g. bash -e -c "...") until we locate -c / /c / -Command.
+		for i := startFlagIdx; i < len(call.Args)-1; i++ {
+			flagVal, ok := constStringValue(pass.TypesInfo, call.Args[i])
+			if !ok {
+				break
+			}
+			if isShellCommandFlag(flagVal) {
+				if !isConstantString(pass.TypesInfo, call.Args[i+1]) {
+					pass.Reportf(call.Pos(), "%s: shell %s invoked with %s and non-constant command argument", RuleCMDI, shellName, flagVal)
+				}
+				return
+			}
+			if !strings.HasPrefix(flagVal, "-") && !strings.HasPrefix(flagVal, "/") {
+				break
+			}
 		}
 	})
 	return nil, nil

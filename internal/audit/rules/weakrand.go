@@ -24,6 +24,7 @@ func runWeakRand(pass *analysis.Pass) (any, error) {
 	nodeFilter := []ast.Node{
 		(*ast.FuncDecl)(nil),
 		(*ast.ValueSpec)(nil),
+		(*ast.AssignStmt)(nil),
 	}
 	insp.Preorder(nodeFilter, func(n ast.Node) {
 		switch node := n.(type) {
@@ -40,6 +41,14 @@ func runWeakRand(pass *analysis.Pass) (any, error) {
 				if i < len(node.Values) {
 					flagMathRandCalls(pass, node.Values[i], name.Name)
 				}
+			}
+		case *ast.AssignStmt:
+			for i := 0; i < len(node.Lhs) && i < len(node.Rhs); i++ {
+				name := exprIdentName(node.Lhs[i])
+				if name == "" || !sensitiveNameRe.MatchString(name) {
+					continue
+				}
+				flagMathRandCalls(pass, node.Rhs[i], name)
 			}
 		}
 	})

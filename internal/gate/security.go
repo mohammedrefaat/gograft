@@ -20,6 +20,7 @@ func NewSecurityExecutor(enforce, strict bool) CheckExecutor {
 		report, err := audit.Run(ctx, audit.RunConfig{
 			Dir:       dir,
 			Patterns:  resolveTargets(dir),
+			Env:       env,
 			Analyzers: provider.Analyzers,
 			Metadata:  provider.Metadata,
 			SkipTests: true,

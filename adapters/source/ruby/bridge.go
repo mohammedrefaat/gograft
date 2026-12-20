@@ -5,6 +5,14 @@ import (
 	"strings"
 )
 
+// rubySingleQuoted encodes s as a Ruby single-quoted string literal so
+// interpolation sequences like #{...} and quotes are treated strictly as literal text.
+func rubySingleQuoted(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `'`, `\'`)
+	return "'" + s + "'"
+}
+
 // RenderBridgeClient generates a lightweight Ruby stdio JSON-RPC 2.0 sidecar client wrapper
 // conforming to ADR-005 with reversible fallback via GOGRAFT_BRIDGE=off.
 func RenderBridgeClient(unitID, sidecarBin string) string {
@@ -15,14 +23,14 @@ require "open3"
 
 module GograftBridge
   class Client
-    def initialize(binary_path = ENV.fetch("GOGRAFT_SIDECAR", %q))
+    def initialize(binary_path = ENV.fetch("GOGRAFT_SIDECAR", %s))
       @binary_path = binary_path
       @id = 0
     end
 
     def enabled?
       return false if ENV["GOGRAFT_BRIDGE"] == "off"
-      return false if ENV["%s"] == "original"
+      return false if ENV[%s] == "original"
       true
     end
 
@@ -40,5 +48,5 @@ module GograftBridge
     end
   end
 end
-`, sidecarBin, envKey)
+`, rubySingleQuoted(sidecarBin), rubySingleQuoted(envKey))
 }

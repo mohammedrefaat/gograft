@@ -64,9 +64,9 @@ func ScanSecrets(root string) (SecretScanReport, error) {
 			}
 			return nil
 		}
-		// Skip binaries and oversized files (> 2 MiB) to keep scans bounded.
+		// Require a regular file (skip symlinks, FIFOs, sockets, devices) and bound size.
 		info, err := d.Info()
-		if err != nil || info.Size() > 2*1024*1024 {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 2*1024*1024 {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -81,6 +81,22 @@ func ScanSecrets(root string) (SecretScanReport, error) {
 		}
 		rel = normalizeSlash(rel)
 
+		content := string(data)
+		// Run multiline PEM detection on the full file content so private key blocks
+		// spanning multiple lines are never missed.
+		for _, f := range redactor.Detect(content) {
+			if f.Kind != redactor.KindPEM {
+				continue
+			}
+			lineNo := 1 + strings.Count(content[:f.Start], "\n")
+			report.Hits = append(report.Hits, SecretHit{
+				File:       rel,
+				Line:       lineNo,
+				Kind:       f.Kind,
+				Confidence: f.Confidence,
+			})
+		}
+
 		scanner := bufio.NewScanner(bytes.NewReader(data))
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		lineNo := 0
@@ -89,7 +105,8 @@ func ScanSecrets(root string) (SecretScanReport, error) {
 			line := scanner.Text()
 			for _, f := range redactor.Detect(line) {
 				// Email addresses are PII, not source credentials.
-				if f.Kind == redactor.KindEmail {
+				// PEM blocks are already recorded by the full-file pass above.
+				if f.Kind == redactor.KindEmail || f.Kind == redactor.KindPEM {
 					continue
 				}
 				report.Hits = append(report.Hits, SecretHit{

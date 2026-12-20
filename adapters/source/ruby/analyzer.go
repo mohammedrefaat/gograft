@@ -54,8 +54,8 @@ func NewDependencyDiscoverer() *DependencyDiscoverer {
 }
 
 var (
-	requireRelRe = regexp.MustCompile(`^\s*require_relative\s+["']([^"']+)["']`)
-	gemDeclRe    = regexp.MustCompile(`^\s*gem\s+["']([^"']+)["']`)
+	requireRelRe = regexp.MustCompile(`^\s*require_relative(?:\s*\(\s*|\s+)["']([^"']+)["']`)
+	gemDeclRe    = regexp.MustCompile(`^\s*gem(?:\s*\(\s*|\s+)["']([^"']+)["']`)
 )
 
 // Discover walks repoPath, parses Gemfile dependencies, detects frameworks,

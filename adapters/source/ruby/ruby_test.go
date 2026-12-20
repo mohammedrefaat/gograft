@@ -57,10 +57,36 @@ func TestAdapter_DiscoverTests_RSpecAndMinitest(t *testing.T) {
 }
 
 func TestAdapter_BridgeClientFallback(t *testing.T) {
-	code := ruby.RenderBridgeClient("billing-calc", "./billing-sidecar")
+	code := ruby.RenderBridgeClient("billing-calc", "./#{1+1}/sidecar's")
 	assert.Contains(t, code, `ENV["GOGRAFT_BRIDGE"] == "off"`)
-	assert.Contains(t, code, `ENV["GOGRAFT_UNIT_BILLING_CALC"] == "original"`)
+	assert.Contains(t, code, `ENV['GOGRAFT_UNIT_BILLING_CALC'] == "original"`)
+	assert.Contains(t, code, `'./#{1+1}/sidecar\'s'`)
 	assert.Contains(t, code, `Content-Length:`)
+}
+
+func TestAdapter_ParenthesizedCallsAndRootDotDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Gemfile"), []byte("gem(\"rails\")\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "z.rb"), []byte("class Z; end\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.rb"), []byte("require_relative(\"z.rb\")\n"), 0644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "spec"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "spec", "a_spec.rb"), []byte("RSpec.describe 'a' do end\n"), 0644))
+
+	manifest, err := ruby.NewAdapter().Analyze(context.Background(), dir)
+	require.NoError(t, err)
+	require.Len(t, manifest.Waves, 2)
+	assert.Equal(t, []string{"z"}, manifest.Waves[0].UnitIDs)
+	assert.Equal(t, []string{"a"}, manifest.Waves[1].UnitIDs)
+
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(dir))
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	suite, err := ruby.NewAdapter().DiscoverTests(context.Background(), ".")
+	require.NoError(t, err)
+	assert.Equal(t, ruby.TestFrameworkRSpec, suite.Framework)
+	assert.Equal(t, []string{"a_spec.rb"}, suite.Files)
 }
 
 func TestAdapter_DetectNegative(t *testing.T) {

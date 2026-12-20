@@ -225,18 +225,13 @@ func (d *SubprocessReplayDriver) DriverName() string {
 	return "ruby-subprocess"
 }
 
-// ExecuteCase replays a single recorded Ruby test case and returns an output scaffold.
+// ExecuteCase returns an explicit unsupported error until real Ruby target execution is wired.
+// It never fabricates a passing result from ExpectedOutput.
 func (d *SubprocessReplayDriver) ExecuteCase(_ context.Context, c *adapterkit.Case) (*adapterkit.CaseOutput, error) {
 	if c == nil {
 		return nil, fmt.Errorf("ruby replay driver (%s): nil case", d.unitID)
 	}
-	return &adapterkit.CaseOutput{
-		ExitCode:   c.ExpectedOutput.ExitCode,
-		StatusCode: c.ExpectedOutput.StatusCode,
-		Stdout:     c.ExpectedOutput.Stdout,
-		Stderr:     c.ExpectedOutput.Stderr,
-		Body:       c.ExpectedOutput.Body,
-	}, nil
+	return nil, fmt.Errorf("ruby replay driver (%s): execution is not yet implemented for case %s", d.unitID, c.CaseID)
 }
 
 // Close cleans up any resources held by the replay driver.

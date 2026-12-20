@@ -40,3 +40,17 @@ func TestScanSecrets_DetectsAndNeverPrintsValue(t *testing.T) {
 	assert.NotContains(t, out, googleSecret)
 	assert.NotContains(t, out, urlSecret)
 }
+
+func TestScanSecrets_MultilinePEM(t *testing.T) {
+	dir := t.TempDir()
+	header := "-----BEGIN " + "PRIVATE KEY-----"
+	footer := "-----END " + "PRIVATE KEY-----"
+	pem := header + "\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA\n" + footer + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.key"), []byte(pem), 0644))
+
+	report, err := audit.ScanSecrets(dir)
+	require.NoError(t, err)
+	require.Len(t, report.Hits, 1)
+	assert.Equal(t, "server.key", report.Hits[0].File)
+	assert.Equal(t, 1, report.Hits[0].Line)
+}

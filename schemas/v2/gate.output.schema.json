@@ -55,7 +55,8 @@
             "enum": [
               "pass",
               "fail",
-              "skipped"
+              "skipped",
+              "advisory"
             ],
             "description": "Execution status of the check."
           },

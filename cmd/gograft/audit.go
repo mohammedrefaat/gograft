@@ -130,7 +130,7 @@ Exit Codes:
 		_, _ = io.Copy(stdout, &buf)
 	}
 
-	if len(report.Findings) > 0 && (*strict || report.HasBlockingFindings(false) || fmtName == "console") {
+	if report.HasBlockingFindings(*strict) {
 		return exitErrorf(ExitCodeFail, "audit found %d finding(s)", len(report.Findings))
 	}
 	return nil

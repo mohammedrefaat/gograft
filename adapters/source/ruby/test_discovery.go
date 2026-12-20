@@ -37,11 +37,14 @@ func (d *TestDiscoverer) Discover(_ context.Context, repoPath string) (*TestSuit
 	var rspecFiles []string
 	var minitestFiles []string
 
-	err := filepath.WalkDir(repoPath, func(_ string, entry fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(repoPath, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
 		if entry.IsDir() {
+			if path == repoPath {
+				return nil
+			}
 			name := entry.Name()
 			if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "tmp" {
 				return filepath.SkipDir

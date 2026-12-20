@@ -55,9 +55,6 @@ func (l PackagesLoader) Load(ctx context.Context, dir string, patterns ...string
 	// standalone package directories (e.g. test fixtures) still load with full type info.
 	if !hasGoMod(absDir) {
 		env = append(append([]string{}, env...), "GO111MODULE=off")
-		if len(patterns) == 1 && (patterns[0] == "./..." || patterns[0] == ".") {
-			patterns = []string{"."}
-		}
 	}
 
 	cfg := &packages.Config{
@@ -71,6 +68,9 @@ func (l PackagesLoader) Load(ctx context.Context, dir string, patterns ...string
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
 		return nil, fmt.Errorf("load packages in %s: %w", absDir, err)
+	}
+	if len(pkgs) == 0 {
+		return nil, fmt.Errorf("no packages matched patterns %v in %s", patterns, absDir)
 	}
 
 	var loadErrs []string
@@ -90,6 +90,7 @@ func (l PackagesLoader) Load(ctx context.Context, dir string, patterns ...string
 type RunConfig struct {
 	Dir       string
 	Patterns  []string
+	Env       []string
 	Loader    Loader
 	Analyzers []*analysis.Analyzer
 	Metadata  map[string]RuleMeta
@@ -110,7 +111,11 @@ func Run(ctx context.Context, cfg RunConfig) (Report, error) {
 
 	loader := cfg.Loader
 	if loader == nil {
-		loader = PackagesLoader{Tests: !cfg.SkipTests}
+		var env []string
+		if len(cfg.Env) > 0 {
+			env = append(os.Environ(), cfg.Env...)
+		}
+		loader = PackagesLoader{Tests: !cfg.SkipTests, Env: env}
 	}
 
 	pkgs, err := loader.Load(ctx, absDir, cfg.Patterns...)

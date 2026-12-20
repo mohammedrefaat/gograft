@@ -183,55 +183,19 @@ func TestAdapter_CreateReplayDriverAndExecuteCase(t *testing.T) {
 		assert.Contains(t, err.Error(), "billing/calc")
 	})
 
-	validCases := []struct {
-		name     string
-		expected adapterkit.CaseOutput
-	}{
-		{
-			name: "all_fields",
-			expected: adapterkit.CaseOutput{
-				ExitCode:   7,
-				StatusCode: 201,
-				Stdout:     "hello stdout",
-				Stderr:     "hello stderr",
-				Body:       map[string]any{"ok": true, "id": 42},
+	t.Run("valid case returns explicit unsupported error", func(t *testing.T) {
+		c := &adapterkit.Case{
+			CaseID: "case-1",
+			UnitID: "billing/calc",
+			ExpectedOutput: adapterkit.CaseOutput{
+				Stdout: "old",
 			},
-		},
-		{
-			name:     "empty_output",
-			expected: adapterkit.CaseOutput{},
-		},
-		{
-			name: "slice_body",
-			expected: adapterkit.CaseOutput{
-				ExitCode: 2,
-				Body:     []any{"a", "b"},
-			},
-		},
-	}
-
-	for _, tc := range validCases {
-		t.Run(tc.name, func(t *testing.T) {
-			c := &adapterkit.Case{
-				CaseID:         "case-1",
-				UnitID:         "billing/calc",
-				ExpectedOutput: tc.expected,
-			}
-			out, err := driver.ExecuteCase(context.Background(), c)
-			require.NoError(t, err)
-			require.NotNil(t, out)
-			assert.NotSame(t, &c.ExpectedOutput, out)
-			assert.Equal(t, tc.expected.ExitCode, out.ExitCode)
-			assert.Equal(t, tc.expected.StatusCode, out.StatusCode)
-			assert.Equal(t, tc.expected.Stdout, out.Stdout)
-			assert.Equal(t, tc.expected.Stderr, out.Stderr)
-			assert.Equal(t, tc.expected.Body, out.Body)
-
-			// Mutating the returned struct must not mutate the recorded case.
-			out.ExitCode = 999
-			assert.Equal(t, tc.expected.ExitCode, c.ExpectedOutput.ExitCode)
-		})
-	}
+		}
+		out, err := driver.ExecuteCase(context.Background(), c)
+		require.Error(t, err)
+		assert.Nil(t, out)
+		assert.Contains(t, err.Error(), "not yet implemented")
+	})
 
 	t.Run("Close", func(t *testing.T) {
 		assert.NoError(t, driver.Close())
