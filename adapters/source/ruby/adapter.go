@@ -114,11 +114,14 @@ func (a *Adapter) Detect(_ context.Context, repoPath string) (bool, error) {
 	}
 
 	found := false
-	_ = filepath.WalkDir(repoPath, func(_ string, entry fs.DirEntry, walkErr error) error {
+	_ = filepath.WalkDir(repoPath, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
 		if entry.IsDir() {
+			if path == repoPath {
+				return nil
+			}
 			name := entry.Name()
 			if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "tmp" {
 				return filepath.SkipDir

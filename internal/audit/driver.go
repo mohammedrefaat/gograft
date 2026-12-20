@@ -26,9 +26,10 @@ const DefaultLoadMode = packages.NeedName |
 
 // PackagesLoader implements Loader using golang.org/x/tools/go/packages.
 type PackagesLoader struct {
-	Mode  packages.LoadMode
-	Tests bool
-	Env   []string
+	Mode         packages.LoadMode
+	Tests        bool
+	Env          []string
+	AllowNetwork bool
 }
 
 // Load loads Go packages matching patterns relative to dir.
@@ -46,15 +47,20 @@ func (l PackagesLoader) Load(ctx context.Context, dir string, patterns ...string
 		mode = DefaultLoadMode
 	}
 
-	env := l.Env
+	env := append([]string{}, l.Env...)
 	if len(env) == 0 {
 		env = os.Environ()
+	}
+
+	// Enforce no-network defaults unless the caller explicitly opts in (Execution Rule 3).
+	if !l.AllowNetwork {
+		env = append(env, "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local")
 	}
 
 	// If no go.mod exists in absDir or its ancestors, run in GOPATH/off mode so
 	// standalone package directories (e.g. test fixtures) still load with full type info.
 	if !hasGoMod(absDir) {
-		env = append(append([]string{}, env...), "GO111MODULE=off")
+		env = append(env, "GO111MODULE=off")
 	}
 
 	cfg := &packages.Config{
@@ -88,13 +94,14 @@ func (l PackagesLoader) Load(ctx context.Context, dir string, patterns ...string
 
 // RunConfig configures an audit analysis run.
 type RunConfig struct {
-	Dir       string
-	Patterns  []string
-	Env       []string
-	Loader    Loader
-	Analyzers []*analysis.Analyzer
-	Metadata  map[string]RuleMeta
-	SkipTests bool
+	Dir          string
+	Patterns     []string
+	Env          []string
+	AllowNetwork bool
+	Loader       Loader
+	Analyzers    []*analysis.Analyzer
+	Metadata     map[string]RuleMeta
+	SkipTests    bool
 }
 
 // Run executes the configured analyzers via golang.org/x/tools/go/analysis/checker,
@@ -115,7 +122,11 @@ func Run(ctx context.Context, cfg RunConfig) (Report, error) {
 		if len(cfg.Env) > 0 {
 			env = append(os.Environ(), cfg.Env...)
 		}
-		loader = PackagesLoader{Tests: !cfg.SkipTests, Env: env}
+		loader = PackagesLoader{
+			Tests:        !cfg.SkipTests,
+			Env:          env,
+			AllowNetwork: cfg.AllowNetwork,
+		}
 	}
 
 	pkgs, err := loader.Load(ctx, absDir, cfg.Patterns...)

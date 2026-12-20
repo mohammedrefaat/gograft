@@ -29,6 +29,8 @@ type SecretScanReport struct {
 	Hits         []SecretHit `json:"hits"`
 }
 
+const maxSecretFileSize = 2 * 1024 * 1024
+
 var skippedDirs = map[string]bool{
 	".git":         true,
 	".gograft":     true,
@@ -66,7 +68,7 @@ func ScanSecrets(root string) (SecretScanReport, error) {
 		}
 		// Require a regular file (skip symlinks, FIFOs, sockets, devices) and bound size.
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 2*1024*1024 {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxSecretFileSize {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -98,7 +100,7 @@ func ScanSecrets(root string) (SecretScanReport, error) {
 		}
 
 		scanner := bufio.NewScanner(bytes.NewReader(data))
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		scanner.Buffer(make([]byte, 0, 64*1024), maxSecretFileSize+1024)
 		lineNo := 0
 		for scanner.Scan() {
 			lineNo++
@@ -116,6 +118,9 @@ func ScanSecrets(root string) (SecretScanReport, error) {
 					Confidence: f.Confidence,
 				})
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			return fmt.Errorf("scan lines in %s: %w", rel, err)
 		}
 		return nil
 	})

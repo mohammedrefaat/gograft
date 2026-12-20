@@ -95,4 +95,16 @@ func TestAdapter_DetectNegative(t *testing.T) {
 	ok, err := ruby.NewAdapter().Detect(context.Background(), dir)
 	require.NoError(t, err)
 	assert.False(t, ok)
+
+	// Detection root "." containing only a .rb file must still be detected.
+	dotDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dotDir, "main.rb"), []byte("puts 'hi'\n"), 0644))
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(dotDir))
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	okDot, err := ruby.NewAdapter().Detect(context.Background(), ".")
+	require.NoError(t, err)
+	assert.True(t, okDot)
 }
