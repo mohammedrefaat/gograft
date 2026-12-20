@@ -23,7 +23,7 @@ type CommandMetadata struct {
 	Description    string
 }
 
-// AllRegisteredCommands lists all 32 CLI commands in gograft.
+// AllRegisteredCommands lists all 33 CLI commands in gograft.
 var AllRegisteredCommands = []CommandMetadata{
 	{
 		Name:           "init",
@@ -254,6 +254,16 @@ var AllRegisteredCommands = []CommandMetadata{
 		SinceVersion:   "v0.1.0",
 		Milestone:      "M4 / H1",
 		Description:    "Execute Quality Gate pipeline (linters, race detector, replay)",
+	},
+	{
+		Name:           "audit",
+		WiringStatus:   "Fully Wired",
+		E2ECovered:     true,
+		E2ETestFiles:   "cmd/gograft/audit_test.go",
+		MCPCounterpart: "`audit_code`",
+		SinceVersion:   "v0.2.0",
+		Milestone:      "S4 / S8a",
+		Description:    "Run Go security rules (console/json/sarif) and legacy secret scans",
 	},
 	{
 		Name:           "shadow",

@@ -80,7 +80,7 @@ func sendMCPRequest(t *testing.T, s *mcp.Server, req *mcp.JSONRPCRequest) *mcp.J
 	return &resp
 }
 
-func TestMCP_ToolListExact14(t *testing.T) {
+func TestMCP_ToolListExact15(t *testing.T) {
 	server := mcp.NewServer()
 
 	req := &mcp.JSONRPCRequest{
@@ -98,7 +98,7 @@ func TestMCP_ToolListExact14(t *testing.T) {
 	rawTools, ok := resultMap["tools"].([]any)
 	require.True(t, ok)
 
-	assert.Len(t, rawTools, 14, "MCP server must expose exactly 14 tools")
+	assert.Len(t, rawTools, 15, "MCP server must expose exactly 15 tools")
 
 	var toolNames []string
 	for _, raw := range rawTools {

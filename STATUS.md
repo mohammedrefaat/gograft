@@ -6,10 +6,10 @@
 
 ## Summary
 
-- **Total Commands:** 32
-- **Wiring Status:** 32 / 32 Fully Wired (100%)
+- **Total Commands:** 33
+- **Wiring Status:** 33 / 33 Fully Wired (100%)
 - **Stubbed Commands:** 0 (0%)
-- **E2E Test Coverage:** 32 / 32 Commands Covered (100%)
+- **E2E Test Coverage:** 33 / 33 Commands Covered (100%)
 
 ## Command Traceability Matrix
 
@@ -38,20 +38,21 @@
 | `report` | **Fully Wired** | ✅ Yes | `effects_report` | `v0.1.0` (v1.1 / B5) | Generate comprehensive Markdown/JSON scorecard report for a unit |
 | `map` | **Fully Wired** | ✅ Yes | none | `v0.1.0` (v1.1 / B5) | List functions in a unit and display porting and routing status |
 | `gate` | **Fully Wired** | ✅ Yes | `run_gate` | `v0.1.0` (M4 / H1) | Execute Quality Gate pipeline (linters, race detector, replay) |
+| `audit` | **Fully Wired** | ✅ Yes | `audit_code` | `v0.2.0` (S4 / S8a) | Run Go security rules (console/json/sarif) and legacy secret scans |
 | `shadow` | **Fully Wired** | ✅ Yes | `human-only` (forbidden per Rule 4) | `v0.1.0` (M5 / H1) | Manage and run front door in shadow mode on real traffic |
 | `cutover` | **Fully Wired** | ✅ Yes | `human-only` (forbidden per Rule 4) | `v0.1.0` (M2 / H1) | Switch primary traffic to verified Go unit and manage kill switch (Rule R-1) |
 | `lift` | **Fully Wired** | ✅ Yes | `human-only` (forbidden per Rule 4) | `v0.1.0` (M2) | Remove fallback wrappers and finalize modernization (Rule 4 human-only) |
 | `migrate` | **Fully Wired** | ✅ Yes | none | `v0.1.0` (M7) | Upgrade .gograft/ workspace from v1alpha1 to stable v1 schemas |
 | `template` | **Fully Wired** | ✅ Yes | none | `v0.1.0` (M0) | Render agent instruction files (CLAUDE.md, .cursorrules, AGENTS.md, GEMINI.md) |
 | `setup` | **Fully Wired** | ✅ Yes | none | `v0.1.0` (v1.1 / M2) | Configure AI agent tools and MCP server registration for Claude Code, Codex, Cursor, Gemini, OpenCode |
-| `mcp` | **Fully Wired** | ✅ Yes | Hosts all 14 MCP tools | `v0.1.0` (M4) | Run MCP server over stdio for AI agent orchestration |
+| `mcp` | **Fully Wired** | ✅ Yes | Hosts all 15 MCP tools | `v0.1.0` (M4) | Run MCP server over stdio for AI agent orchestration |
 | `version` | **Fully Wired** | ✅ Yes | none | `v0.1.0` (M0) | Show gograft version, profile, and jobs configuration |
 | `help` | **Fully Wired** | ✅ Yes | none | `v0.1.0` (M0) | Show gograft usage and available commands |
 
 ## MCP Server Tools & Security Boundary (Execution Rule 4)
 
 <!-- BEGIN GENERATED: mcp-tools -->
-The MCP server (`gograft mcp`, `stdio` only) exposes **14 tools** (agent-accessible):
+The MCP server (`gograft mcp`, `stdio` only) exposes **15 tools** (agent-accessible):
 
 | Tool | Access | Purpose |
 | :--- | :--- | :--- |
@@ -69,6 +70,7 @@ The MCP server (`gograft mcp`, `stdio` only) exposes **14 tools** (agent-accessi
 | `hotpath` | Agent | Execute guided hot-path porting pipeline up to the human boundary; strictly stops before approval (Rule R-1). |
 | `fuzz_bench` | Agent | Run differential fuzz testing or latency/throughput benchmarking against recorded cases and target. |
 | `shadow_status` | Agent | Inspect front door shadow mode execution metrics, request counts, and mismatch logs (read-only). |
+| `audit_code` | Agent | Run Go security audit rules (read-only) and return sanitized findings for a unit or directory. |
 
 **Not exposed via MCP (CLI-only, Execution Rule 4):**
 
