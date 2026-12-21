@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 ### Added
+- **Security Audit Engine (`internal/audit/`)**: Replaced the hand-rolled analyzer driver with `golang.org/x/tools/go/packages` and `go/analysis/checker` (real `TypesInfo`, `Pkg`, `Requires`/`ResultOf`, offline-by-default loading with `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local`), deterministic sorting, `//ga:ignore <RULE-ID> <reason>` suppression requiring a non-empty reason, `schemas/v2/audit.report.schema.json`, and `console`/`json`/`sarif` (2.1.0) reporters (ADR-006).
+- **8 Built-In Go Security Rules (`internal/audit/rules/`)**: `GA-SQLI`, `GA-CMDI` (including options before `-c`), `GA-WEAKRAND` (`ast.ValueSpec` and `ast.AssignStmt`), `GA-BODYLIMIT`, `GA-TLS`, `GA-SERVER` (including `ReadHeaderTimeout: 0`, without flagging `(*http.Server).ListenAndServe` method calls), `GA-SECRET` (reusing `internal/redactor.Detect`, camelCase & snake_case, full literal scan, complete placeholder matching), and `GA-WEAKHASH`.
+- **Advisory Security Gate (`internal/gate/security.go`)**: Added `CheckSecurity` (`advisory` in `full` by default per ADR-008, opt-in `--security=enforce` / `--security=strict`), optional `gosec` executor under `AllowMissingTools`, `StatusAdvisory` in `schemas/v2/gate.output.schema.json`, and `Config.Env` forwarding.
+- **CLI `gograft audit` & Legacy Secrets Warnings (`cmd/gograft/audit.go`)**: Added `gograft audit` (`--format console|json|sarif`, `--out`, `--min-severity`, `--strict`, consistent exit threshold via `HasBlockingFindings`) and `gograft audit secrets` (`--json`, `--fail-on-secrets`, multiline PEM scanning, regular-file guard, never prints secret values). Added non-blocking secret warnings in `doctor`, `init`, and `record`.
+- **Read-Only MCP Tool `audit_code`**: Added `audit_code` (15 total MCP tools, 33 total CLI commands) with `EvalSymlinks` workspace-root containment (including `unit_id` traversal protection) and `sanitize.WrapUntrusted` output framing. Regenerated `STATUS.md`, `AGENTS.md`, `CLAUDE.md`, `SECURITY.md`, and `templates/`.
+- **Ruby Source Adapter (`adapters/source/ruby/`)**: Added Ruby backend adapter with Bundler/`Gemfile` and framework detection (`rails`, `sinatra`, `sidekiq`, `rack`), `require_relative` wave analysis (space-separated and parenthesized calls, cycle handling), RSpec/Minitest test discovery, and stdio JSON-RPC 2.0 sidecar bridge wrapper with Ruby single-quoted string escaping.
 - **Cross-OS Live Release & npm Smoke Verification (`release.yml`)**: Added `verify-live-release` (running real `cosign` verification via `install.sh` / `install.ps1` across `ubuntu-latest`, `macos-latest`, and `windows-latest`) and `verify-live-npm` jobs to `.github/workflows/release.yml`, with `workflow_dispatch` `verify_tag` support.
 - **README npm Downloads Badge**: Added automatic Shields.io monthly npm downloads badge to `README.md` and `README.ar.md`.
 
@@ -18,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Go Toolchain Upgrade (`1.27.5`)**: Bumped `go.mod` and docs minimum Go toolchain from `1.27.4` to `1.27.5` to remediate stdlib vulnerabilities `GO-2026-7052` (`net/http/internal/http2`) and `GO-2026-7038` (`encoding/json`) reported by `govulncheck`.
 
 ### Fixed
+- **Frontdoor Fallback Lock Timeout (`internal/frontdoor/fallback.go`)**: Raised write-lock acquisition timeout from `10s` to `30s` to prevent `context deadline exceeded` under heavy Windows CI concurrency.
 - **Unix Installer Checksum Matching (`packaging/install.sh`)**: Switched `checksums.txt` lookup from substring `grep -F` to exact filename matching (`awk '$2 == file'`) so `.sbom.json` lines in GoReleaser `checksums.txt` no longer fail `sha256sum -c` / `shasum -c`.
 - **Live npm Smoke Verification (`release.yml`)**: Extended `verify-live-npm` retry window (12 × 15s with `--prefer-online`) to tolerate npm registry CDN propagation lag immediately after `publish-npm`.
 

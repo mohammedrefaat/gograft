@@ -1,7 +1,7 @@
 {
   "name": "gograft",
-  "version": "0.1.1",
-  "description": "AI-assisted, evidence-driven framework for migrating Node.js, TypeScript, Python, and Go apps to Go safely and incrementally",
+  "version": "0.2.0",
+  "description": "AI-assisted, evidence-driven framework for migrating Node.js, TypeScript, Python, Ruby, and Go apps to Go safely and incrementally",
   "bin": {
     "gograft": "bin/cli.js"
   },
