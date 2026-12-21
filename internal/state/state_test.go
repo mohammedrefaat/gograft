@@ -117,10 +117,10 @@ func TestLeaseLifecycleAndExpiry(t *testing.T) {
 	}
 	require.NoError(t, store.SaveUnit(unit))
 
-	// Transition to In progress with a 100ms short lease
+	// Transition to In progress with a short lease long enough to survive CI scheduling jitter
 	_, err := store.Transition("auth", adapterkit.StateInProgress, state.TransitionOptions{
 		Actor:    "agent-1",
-		LeaseTTL: 100 * time.Millisecond,
+		LeaseTTL: 500 * time.Millisecond,
 	})
 	require.NoError(t, err)
 
@@ -129,12 +129,12 @@ func TestLeaseLifecycleAndExpiry(t *testing.T) {
 	assert.ErrorIs(t, err, state.ErrLeaseActive)
 
 	// Same agent can renew
-	renewed, err := store.AcquireLease("auth", "agent-1", 100*time.Millisecond)
+	renewed, err := store.AcquireLease("auth", "agent-1", 500*time.Millisecond)
 	require.NoError(t, err)
 	assert.True(t, renewed.IsValid())
 
 	// Wait for lease to expire
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 
 	// Expired lease: GetUnit returns unit to Ready automatically per ADR-002
 	u, err := store.GetUnit("auth")
