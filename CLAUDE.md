@@ -11,7 +11,7 @@
 **Module:** `github.com/mohammedrefaat/gograft`
 **License:** Apache-2.0
 **Go version:** 1.27.5+ (see `go.mod`)
-**Status:** Active (v0.1.0) — all 32 CLI commands are wired with E2E coverage; 14 MCP tools over stdio (see [STATUS.md](STATUS.md)).
+**Status:** Active (v0.2.0) — all 33 CLI commands are wired with E2E coverage; 15 MCP tools over stdio (see [STATUS.md](STATUS.md)).
 
 ---
 
@@ -22,6 +22,7 @@ cmd/gograft/        CLI entry point (main.go)
 pkg/adapterkit/         Public adapter contract and schema types (NEVER imports internal/)
 internal/               Core packages:
   analyzer/             Source analysis
+  audit/                Security audit engine (go/packages + analysis/checker, 8 Go rules, SARIF, secret scan)
   app/                  Hot-path, fuzz, bench, profile use cases
   bench/                Benchmark capture
   bridge/               Strangler sidecar bridge scaffolding

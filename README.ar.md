@@ -22,7 +22,7 @@
     <a href="docs/install.md">التثبيت</a> ·
     <a href="docs/roadmap.md">خارطة الطريق</a> ·
     <a href="docs/USER_GUIDE.md">دليل المستخدم</a> ·
-    <a href="STATUS.md">الحالة (32/32)</a> ·
+    <a href="STATUS.md">الحالة (33/33)</a> ·
     <a href="SECURITY.md">الأمان</a>
   </p>
 
@@ -143,7 +143,7 @@ gograft diff --unit=pricing --target=http://127.0.0.1:8082 --dir=.
 
 | اللغة / البيئة | المحوّل (Adapter) | التسجيل من الاختبارات (`--from-tests`) | Sidecar للـ Hot-Path (`bridge`) | ملاحظات |
 | :--- | :--- | :--- | :--- | :--- |
-| **Go** | `adapters/source/go` | `go test` | غير مطلوب (Go أصلي) | `gograft modernize` ينشئ `legacy/` و`modern/` |
+| **Go** | `adapters/source/golang` | `go test` | غير مطلوب (Go أصلي) | `gograft modernize` ينشئ `legacy/` و`modern/` |
 | **Python** | `adapters/source/python` | `pytest` | Stdio JSON-RPC (موصى به) | مكتبات C-Shared تجريبية بسبب قيود GIL |
 | **TypeScript** | `adapters/source/typescript` | `jest` / `vitest` | Stdio JSON-RPC | يدعم ESM وCommonJS |
 | **JavaScript** | `adapters/source/javascript` | `jest` / `vitest` | Stdio JSON-RPC | خدمات Node.js وأدوات CLI |

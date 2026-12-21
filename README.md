@@ -22,7 +22,7 @@
     <a href="docs/install.md">Install</a> ·
     <a href="docs/roadmap.md">Roadmap</a> ·
     <a href="docs/USER_GUIDE.md">User Guide</a> ·
-    <a href="STATUS.md">Status (32/32)</a> ·
+    <a href="STATUS.md">Status (33/33)</a> ·
     <a href="SECURITY.md">Security</a>
   </p>
 
@@ -141,7 +141,7 @@ gograft diff --unit=pricing --target=http://127.0.0.1:8082 --dir=.
 
 | Language / Runtime | Source Adapter | Test-Driven Recording (`--from-tests`) | Hot-Path Sidecar (`bridge`) | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **Go** | `adapters/source/go` | `go test` | N/A (native Go) | `gograft modernize` creates `legacy/` + `modern/` |
+| **Go** | `adapters/source/golang` | `go test` | N/A (native Go) | `gograft modernize` creates `legacy/` + `modern/` |
 | **Python** | `adapters/source/python` | `pytest` | Stdio JSON-RPC (recommended) | C-Shared extension is experimental (GIL constraints) |
 | **TypeScript** | `adapters/source/typescript` | `jest` / `vitest` | Stdio JSON-RPC | ESM and CommonJS supported |
 | **JavaScript** | `adapters/source/javascript` | `jest` / `vitest` | Stdio JSON-RPC | Node.js services and CLI tools |
@@ -163,8 +163,8 @@ flowchart LR
 ```
 
 - **Local-First & Zero Telemetry:** All state, cases, and evidence live in `.gograft/` (leases/locks in gitignored `.gograft/local/`).
-- **MCP Guardrails:** `gograft mcp` exposes 14 agent tools over `stdio`; `approve`, `promote`, `lift`, `shadow`, and routing controls are strictly CLI-only.
-- See [docs/architecture.md](docs/architecture.md) and [STATUS.md](STATUS.md) for the full design and 32-command matrix.
+- **MCP Guardrails:** `gograft mcp` exposes 15 agent tools over `stdio`; `approve`, `promote`, `lift`, `shadow`, and routing controls are strictly CLI-only.
+- See [docs/architecture.md](docs/architecture.md) and [STATUS.md](STATUS.md) for the full design and 33-command matrix.
 
 ---
 

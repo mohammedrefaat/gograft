@@ -11,7 +11,7 @@ This playbook outlines how first-time users discover, evaluate, adopt, and contr
 3. **Try Without Setup (2–5m):** Runs `bash demo/quickstart/run_quickstart.sh` against the self-contained Python pricing service (`demo/quickstart/`) and observes 5/5 recorded happy + trap cases passing replay and diff.
 4. **Choose Workflow:**
    - **Manual:** Engineer ports units incrementally, runs `replay`, `diff`, `gate`, and CLI cutovers.
-   - **AI-Assisted:** Runs `gograft setup` to register the 14-tool `stdio` MCP server, letting an AI agent iterate on `verify_diff` while keeping `approve`, `promote`, and `lift` strictly human-only.
+   - **AI-Assisted:** Runs `gograft setup` to register the 15-tool `stdio` MCP server, letting an AI agent iterate on `verify_diff` while keeping `approve`, `promote`, and `lift` strictly human-only.
 
 ---
 

@@ -1,6 +1,6 @@
 # Semantic Pitfalls & Traps When Porting to Go
 
-When porting applications from dynamically-typed or managed languages (Node.js, TypeScript, Python) to Go, subtle behavioral divergences often arise. `gograft` detects and tests for these key traps.
+When porting applications from dynamically-typed or managed languages (Node.js, TypeScript, Python, Ruby) to Go, subtle behavioral divergences often arise. `gograft` detects and tests for these key traps.
 
 ---
 

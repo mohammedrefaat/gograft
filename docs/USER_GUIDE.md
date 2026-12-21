@@ -227,12 +227,12 @@ Units within the same wave can be ported simultaneously in parallel lanes.
 | `api_compat` | — | — | Required |
 
 > [!NOTE]
-> Staged security rollout (ADR-008): `security` will be added as **advisory** in v0.2.0 and promoted to **required** in `full` in v0.3.0 (with an accompanying evidence schema bump).
+> Staged security rollout (ADR-008): `security` is **advisory** in v0.2.0 (opt-in `--security=enforce` / `--security=strict`) and promoted to **required** in `full` in v0.3.0 (with an accompanying evidence schema bump).
 
 ### The Human-Only Control Boundary
 
 To ensure safe operation when collaborating with autonomous AI agents:
-- **AI Agents can execute (14 MCP tools):** `status`, `claim_unit`, `inspect_unit`, `record_cases`, `verify_diff`, `run_gate`, `mark_verified`, `handoff`, `analyze`, `profile`, `bridge`, `hotpath`, `fuzz_bench`, `shadow_status`.
+- **AI Agents can execute (15 MCP tools):** `status`, `claim_unit`, `inspect_unit`, `record_cases`, `verify_diff`, `run_gate`, `mark_verified`, `handoff`, `analyze`, `profile`, `bridge`, `hotpath`, `fuzz_bench`, `shadow_status`, `audit_code`.
 - **Only Humans can execute (CLI-only):**
   - `gograft approve`
   - `gograft promote`
