@@ -35,7 +35,7 @@ hand; the state machine must advance through the tools.
 All 32 CLI commands are wired and Go 1.27.5+ is targeted. Over `gograft mcp` (`stdio`), only the generated tools below are exposed:
 
 <!-- BEGIN GENERATED: mcp-tools -->
-The MCP server (`gograft mcp`, `stdio` only) exposes **14 tools** (agent-accessible):
+The MCP server (`gograft mcp`, `stdio` only) exposes **15 tools** (agent-accessible):
 
 | Tool | Access | Purpose |
 | :--- | :--- | :--- |
@@ -53,6 +53,7 @@ The MCP server (`gograft mcp`, `stdio` only) exposes **14 tools** (agent-accessi
 | `hotpath` | Agent | Execute guided hot-path porting pipeline up to the human boundary; strictly stops before approval (Rule R-1). |
 | `fuzz_bench` | Agent | Run differential fuzz testing or latency/throughput benchmarking against recorded cases and target. |
 | `shadow_status` | Agent | Inspect front door shadow mode execution metrics, request counts, and mismatch logs (read-only). |
+| `audit_code` | Agent | Run Go security audit rules (read-only) and return sanitized findings for a unit or directory. |
 
 **Not exposed via MCP (CLI-only, Execution Rule 4):**
 
