@@ -56,11 +56,11 @@
 
 ## Top 5 Features
 
-1. **Dependency Wave Planning:** Analyzes Go, Python, TypeScript, and JavaScript codebases into topological migration waves (`analyze`, `status`).
+1. **Dependency Wave Planning:** Analyzes Go, Python, TypeScript, JavaScript, and Ruby codebases into topological migration waves (`analyze`, `status`).
 2. **Sandboxed Recording & Redaction:** Captures real inputs, outputs, and side-effects with dual-run volatility detection and in-memory secret redaction (`record`).
 3. **Deterministic Replay & Differential Testing:** Concurrently replays cases sorted by `case_id`, plus differential fuzzing and benchmarking (`replay`, `diff`, `fuzz`, `bench`).
 4. **Commit-Tied Quality Gates:** Runs `build`, `format`, `vet`, `staticcheck`, `race`, `govulncheck`, `replay`, `error_paths`, and `api_compat` (`gate`), writing v2 evidence tied to a commit SHA.
-5. **Strangler Front Door, Hot-Path Sidecars & MCP:** Incremental traffic routing with shadow mode and `KILL_SWITCH=1`, Go stdio JSON-RPC sidecars for Python/Node, and 14 scoped MCP tools (`mcp`) with human-only cutover controls.
+5. **Strangler Front Door, Hot-Path Sidecars & MCP:** Incremental traffic routing with shadow mode and `KILL_SWITCH=1`, Go stdio JSON-RPC sidecars for Python/Node/Ruby, and 15 scoped MCP tools (`mcp`, including read-only `audit_code`) with human-only cutover controls.
 
 See [docs/features.md](docs/features.md) for detailed capabilities and use cases.
 

@@ -15,7 +15,7 @@
 **Module:** `github.com/mohammedrefaat/gograft`
 **License:** Apache-2.0
 **Go:** 1.27.5+ (see `go.mod`)
-**Status:** Active (v0.1.0) — all 32 CLI commands are wired with E2E coverage; 14 MCP tools over stdio (see [STATUS.md](STATUS.md)).
+**Status:** Active (v0.2.0) — all 33 CLI commands are wired with E2E coverage; 15 MCP tools over stdio (see [STATUS.md](STATUS.md)).
 
 ---
 
@@ -26,6 +26,7 @@ cmd/gograft/        CLI entry point
 pkg/adapterkit/         Public adapter contract (NEVER imports internal/)
 internal/               Core engine:
   ├── analyzer/         Source code analysis (go/packages, go/types, call graph)
+  ├── audit/            Security audit engine (go/packages + analysis/checker, 8 Go rules, SARIF, secret scan)
   ├── app/              Hot-path, fuzz, bench, profile use cases
   ├── bench/            Latency and allocation benchmarks
   ├── bridge/           Strangler sidecar bridge scaffolding
@@ -40,7 +41,7 @@ internal/               Core engine:
   ├── sandbox/          Restricted execution (Linux namespaces / best-effort on macOS+Windows)
   ├── shadow/           Shadow mode engine (bounded pool, idempotent-only default)
   └── state/            Ten-state unit lifecycle, atomic I/O, file locks, local leases
-adapters/               Language and application adapters (Go, Python, TS/JS, CLI, HTTP)
+adapters/               Language and application adapters (Go, Python, TS/JS, Ruby, CLI, HTTP)
 schemas/                JSON Schemas:
   ├── v1/               Frozen v1 schemas
   ├── v2/               v2 command output schemas
@@ -110,6 +111,12 @@ Two profiles exist:
 
 ### Rule 10: Stay in Scope
 Only change files listed in a task's Scope. Anything outside requires an ADR.
+
+### Rule 11: Update Docs for Any New Language or Feature
+Whenever you add a **new language adapter**, **CLI command**, **MCP tool**, or **user-facing feature**, you **must** update the documentation in the same change/PR:
+- Update `README.md`, `README.ar.md`, `docs/roadmap.md`, `docs/features.md`, `docs/index.html`, and `docs/USER_GUIDE.md` (and `docs/adapters/` when adding a language adapter).
+- Update `CHANGELOG.md` and `packaging/npm/package.json` description when language support changes.
+- Run `go run ./tools/genstatus` to regenerate `STATUS.md` and MCP tool blocks, and update `tools/genstatus/main_test.go` and `templates/testdata/golden/*.golden.md` when CLI/MCP counts change.
 
 ---
 

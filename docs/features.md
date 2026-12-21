@@ -7,7 +7,7 @@
 ## Core Features
 
 ### 1. Dependency Wave Planning & Analysis
-- Analyzes source codebases (**Go, Python, TypeScript, JavaScript**) to build an import/call graph and topological migration waves (`gograft analyze`, `gograft status`).
+- Analyzes source codebases (**Go, Python, TypeScript, JavaScript, Ruby**) to build an import/call graph and topological migration waves (`gograft analyze`, `gograft status`).
 - Orders work so leaf units with zero unresolved dependencies are migrated first (`Wave 0`), reducing integration risk.
 - Persists durable unit state across a **10-state lifecycle** (`Planned → Recorded → Ready → In Progress → Verified → Shadow → Approved → Cutover → Completed`, plus `Blocked`) under `.gograft/units/` with atomic writes and OS file locks.
 

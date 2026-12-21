@@ -58,11 +58,11 @@
 
 ## أهم 5 قدرات
 
-1. **تخطيط موجات الاعتماديات:** تحليل مشاريع Go وPython وTypeScript وJavaScript وترتيبها طوبولوجياً في موجات ترحيل (`analyze`, `status`).
+1. **تخطيط موجات الاعتماديات:** تحليل مشاريع Go وPython وTypeScript وJavaScript وRuby وترتيبها طوبولوجياً في موجات ترحيل (`analyze`, `status`).
 2. **التسجيل المعزول وتنقيح الأسرار:** التقاط المدخلات والمخرجات والآثار الجانبية مع كشف الحقول المتغيرة وتنقيح الأسرار في الذاكرة قبل الحفظ (`record`).
 3. **إعادة التشغيل الحتمية والاختبار التفاضلي:** إعادة تشغيل الحالات بالتوازي مرتبةً حسب `case_id` مع Fuzzing وBenchmarking تفاضلي (`replay`, `diff`, `fuzz`, `bench`).
 4. **بوابات الجودة المربوطة بـ Commit:** تشغيل فحوصات `build` و`format` و`vet` و`staticcheck` و`race` و`govulncheck` و`replay` و`error_paths` و`api_compat` (`gate`).
-5. **بوابة Strangler وSidecars للـ Hot-Path وMCP:** توجيه تدريجي مع Shadow Mode ومفتاح إيقاف فوري `KILL_SWITCH=1`، وSidecars بلغة Go عبر stdio JSON-RPC، و14 أداة MCP آمنة (`mcp`).
+5. **بوابة Strangler وSidecars للـ Hot-Path وMCP:** توجيه تدريجي مع Shadow Mode ومفتاح إيقاف فوري `KILL_SWITCH=1`، وSidecars بلغة Go عبر stdio JSON-RPC، و15 أداة MCP آمنة (`mcp`، بما فيها `audit_code` للقراءة فقط).
 
 راجع [docs/features.md](docs/features.md) للتفاصيل وحالات الاستخدام.
 

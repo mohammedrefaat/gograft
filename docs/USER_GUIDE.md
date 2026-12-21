@@ -46,7 +46,7 @@ Welcome to the definitive user and operator guide for **gograft**. This document
    - [Tutorial C: TypeScript / Node.js CLI Migration](#tutorial-c-typescript--nodejs-cli-migration)
 6. [Working with Autonomous AI Agents & MCP](#6-working-with-autonomous-ai-agents--mcp)
    - [Configuring the MCP Server](#configuring-the-mcp-server)
-   - [The 14 MCP Tools](#the-14-mcp-tools)
+   - [The 15 MCP Tools](#the-15-mcp-tools)
    - [Agent Operating Loop](#agent-operating-loop)
    - [Prompt Injection Defenses & Fail-Safe Controls](#prompt-injection-defenses--fail-safe-controls)
 7. [Safety, Redaction & Sandboxing](#7-safety-redaction--sandboxing)
@@ -271,7 +271,7 @@ gograft modernize [directory]  # Shorthand for --source=go
 ```
 
 **Flags:**
-- `--source, -s <string>`: Source language (`go`, `python`, `typescript`). Default: `go`.
+- `--source, -s <string>`: Source language (`go`, `python`, `typescript`, `javascript`, `ruby`). Default: `go`.
 - `--name, -n <string>`: Name of the project (defaults to directory basename).
 - `--profile, -p <string>`: Evidence profile (`full` or `replay`). Default: `full`.
 
@@ -331,12 +331,12 @@ gograft doctor [--dir <path>]
 Scans and analyzes project source code to construct an AST-backed dependency graph, organize units into topological migration waves, score complexity and risk, and catalog bounded migration units.
 
 ```bash
-gograft analyze [directory] [--source <go|python|typescript>] [--json] [--output <file>]
+gograft analyze [directory] [--source <go|python|typescript|javascript|ruby>] [--json] [--output <file>]
 ```
 
 **Flags:**
 - `directory`: Path to source project directory (Default: `.`).
-- `--source, -s <string>`: Source language adapter (`go`, `python`, `typescript`). Default: `go`.
+- `--source, -s <string>`: Source language adapter (`go`, `python`, `typescript`, `javascript`, `ruby`). Default: `go`.
 - `--json`: Output analysis results formatted as structured JSON.
 - `--output, -o <file>`: Write results to a file instead of standard output.
 
@@ -819,7 +819,7 @@ gograft verify unit-transform --target ./bin/csv-tool --profile full
 }
 ```
 
-### The 14 MCP Tools
+### The 15 MCP Tools
 
 The `gograft mcp` server provides 14 tightly scoped tools (see also [STATUS.md](../STATUS.md)):
 

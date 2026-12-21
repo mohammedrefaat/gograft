@@ -25,10 +25,10 @@ All core milestones (**M0–M7**), hot-path sidecars, and gate/security hardenin
 
 Planned security enhancements (tracked in [GOGRAFT_FIX_AND_SECURITY_PLAN.md](GOGRAFT_FIX_AND_SECURITY_PLAN.md)) and backend language adapters (built against the [`pkg/adapterkit`](../pkg/adapterkit/) contract and conformance suite):
 
-- **`v0.1.0` & `v0.1.1` (Current — Initial Release, Hot-Path, Packaging & Security Hardening):** Full strangler workflow for **Go, Python, TypeScript, and JavaScript**, hot-path stdio sidecars, code-derived docs, canonical identity, expanded redactor (`redactor.Detect`), `staticcheck` in `full` gate with v2 evidence (`profile_version: "1.1.0"`), multi-language `inspect_unit`, sandboxed sidecar builds, verified cross-platform installers + npm package (`gograft@0.1.1`), self-contained Quickstart fixture, benchmark transparency, and CI supply-chain hardening.
-- **`v0.2.0` (Planned — Security Advisory & Ruby Adapter):**
-  - *Security Engine:* Shared `internal/audit/` engine with type-checked `go/packages` driver, first 8 Go security rules (`GA-SQLI`, `GA-CMDI`, `GA-WEAKRAND`, `GA-BODYLIMIT`, `GA-TLS`, `GA-SERVER`, `GA-SECRET`, `GA-WEAKHASH`), `security` gate check (advisory in `full`, opt-in `--security=enforce`), `gograft audit` CLI (`console`/`json`/`sarif`), read-only MCP `audit_code`, and legacy-tree secret warnings (`gograft audit secrets`).
-  - *Ruby Backend Adapter (`adapters/source/ruby`):* Rails, Sinatra, and Rack HTTP/worker migration support, Bundler/AST dependency wave analysis, `record --from-tests` for RSpec and Minitest, and stdio JSON-RPC hot-path sidecar wrappers.
+- **`v0.1.0` & `v0.1.1` (Shipped — Initial Release, Hot-Path, Packaging & Security Hardening):** Full strangler workflow for **Go, Python, TypeScript, and JavaScript**, hot-path stdio sidecars, code-derived docs, canonical identity, expanded redactor (`redactor.Detect`), `staticcheck` in `full` gate with v2 evidence (`profile_version: "1.1.0"`), multi-language `inspect_unit`, sandboxed sidecar builds, verified cross-platform installers + npm package (`gograft@0.1.1`), self-contained Quickstart fixture, benchmark transparency, and CI supply-chain hardening.
+- **`v0.2.0` (Current / Shipped — Security Advisory & Ruby Adapter):**
+  - *Security Engine:* Shared `internal/audit/` engine with type-checked `go/packages` driver (offline-by-default), first 8 Go security rules (`GA-SQLI`, `GA-CMDI`, `GA-WEAKRAND`, `GA-BODYLIMIT`, `GA-TLS`, `GA-SERVER`, `GA-SECRET`, `GA-WEAKHASH`), `security` gate check (advisory in `full`, opt-in `--security=enforce` / `--security=strict`), `gograft audit` CLI (`console`/`json`/`sarif`), read-only MCP `audit_code`, and legacy-tree secret warnings (`gograft audit secrets`).
+  - *Ruby Backend Adapter (`adapters/source/ruby`):* Rails, Sinatra, Sidekiq, and Rack migration support, Bundler/`Gemfile` and `require_relative` wave analysis (space-separated and parenthesized calls), RSpec and Minitest discovery, and stdio JSON-RPC hot-path sidecar wrappers with Ruby-safe single-quoted escaping.
 - **`v0.3.0` (Planned — Security Parity Enforcement & Java / Kotlin JVM Adapter):**
   - *Security Parity:* Differential security parity (`security_parity` negative-case replay for authn/authz/validation/limits/method/traversal), `security` promoted to **required** in `full` with an evidence schema bump, redacted legacy tree view (`gograft view build`), heuristic `audit agent-config` lint, and release SBOM/`audit --deps`.
   - *Java & Kotlin (JVM) Backend Adapter (`adapters/source/jvm`):* Spring Boot, Quarkus, and Micronaut service analysis via Maven/Gradle dependency graphs, JUnit 5 `record --from-tests`, HTTP/gRPC strangler front-door routing, and stdio/IPC hot-path sidecars.
@@ -45,7 +45,7 @@ Planned security enhancements (tracked in [GOGRAFT_FIX_AND_SECURITY_PLAN.md](GOG
 | Release | Language(s) | Frameworks & Runtimes | Test Harness (`--from-tests`) | Primary Transports |
 | :--- | :--- | :--- | :--- | :--- |
 | **`v0.1.0`** *(Shipped)* | **Go, Python, TypeScript, JavaScript** | Go stdlib/HTTP, FastAPI/Flask, Express/Fastify, Node.js | `go test`, `pytest`, `jest` / `vitest` | Native Go, CLI, HTTP, Stdio JSON-RPC |
-| **`v0.2.0`** *(Planned)* | **Ruby** | Ruby on Rails, Sinatra, Rack, Sidekiq workers | `rspec`, `minitest` | CLI, HTTP, Stdio JSON-RPC |
+| **`v0.2.0`** *(Shipped)* | **Ruby** | Ruby on Rails, Sinatra, Rack, Sidekiq workers | `rspec`, `minitest` | CLI, HTTP, Stdio JSON-RPC |
 | **`v0.3.0`** *(Planned)* | **Java, Kotlin (JVM)** | Spring Boot, Quarkus, Micronaut | `junit` (Maven / Gradle) | CLI, HTTP, gRPC / Stdio JSON-RPC |
 | **`v0.4.0`** *(Planned)* | **PHP, C# / .NET** | Laravel, Symfony, ASP.NET Core, WCF | `phpunit`, `xunit` / `nunit` | CLI, HTTP, Named Pipe / Stdio JSON-RPC |
 | **`v0.5.0`** *(Planned)* | **Rust, C / C++** | Axum, Actix, native services & libraries | `cargo test`, `gtest` / `ctest` | CLI, HTTP, C-ABI / Stdio JSON-RPC |
@@ -56,6 +56,6 @@ Want to request or contribute another backend runtime? Open a [Source Adapter Re
 
 ## Further Reading
 
-- [STATUS.md](../STATUS.md) — Code-derived 32-command & 14-MCP-tool traceability matrix
+- [STATUS.md](../STATUS.md) — Code-derived 33-command & 15-MCP-tool traceability matrix
 - [CHANGELOG.md](../CHANGELOG.md) — Release history and upgrade notes
 - [Task Plan (v3.1)](<gograft AI Agent Task Plan (v3.1).md>) — Detailed task backlog and dependencies
