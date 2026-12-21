@@ -19,7 +19,7 @@
     <a href="https://github.com/mohammedrefaat/gograft/blob/main/docs/features.md">Features</a> ·
     <a href="https://github.com/mohammedrefaat/gograft/blob/main/docs/install.md">Install &amp; Trust Model</a> ·
     <a href="https://github.com/mohammedrefaat/gograft/blob/main/docs/USER_GUIDE.md">User Guide</a> ·
-    <a href="https://github.com/mohammedrefaat/gograft/blob/main/STATUS.md">CLI Matrix (32 Commands)</a> ·
+    <a href="https://github.com/mohammedrefaat/gograft/blob/main/STATUS.md">CLI Matrix (33 Commands)</a> ·
     <a href="https://github.com/mohammedrefaat/gograft/blob/main/SECURITY.md">Security</a>
   </p>
 
@@ -70,11 +70,11 @@ npx gograft --help
 
 ## Top Capabilities
 
-1. **Dependency Wave Planning (`analyze`, `status`):** Analyzes Go, Python, TypeScript, and JavaScript codebases into topological migration waves.
+1. **Dependency Wave Planning (`analyze`, `status`):** Analyzes Go, Python, TypeScript, JavaScript, and Ruby codebases into topological migration waves.
 2. **Sandboxed Recording & Secret Redaction (`record`):** Captures real HTTP/CLI inputs, outputs, and side-effects with dual-run volatility detection and fail-closed in-memory secret substitution before anything touches disk.
 3. **Deterministic Replay & Differential Testing (`replay`, `diff`, `fuzz`, `bench`):** Concurrently replays cases sorted deterministically by `case_id`, plus differential fuzzing and latency/allocation benchmarks.
 4. **Commit-Tied Quality Gates (`gate`):** Runs `build`, `format`, `vet`, `staticcheck`, `race`, `govulncheck`, `replay`, `error_paths`, and `api_compat`, emitting `schemas/v2/` evidence tied to the exact Git commit SHA.
-5. **Strangler Front Door, Hot-Path Sidecars & MCP (`bridge`, `shadow`, `cutover`, `mcp`):** Incremental traffic routing with shadow mode and instant `KILL_SWITCH=1`, Go stdio JSON-RPC sidecars for Node.js/TypeScript/Python hot paths, and a 14-tool `stdio` MCP server (`gograft setup` / `gograft mcp`) with strictly human-only cutover commands.
+5. **Strangler Front Door, Hot-Path Sidecars & MCP (`bridge`, `shadow`, `cutover`, `mcp`):** Incremental traffic routing with shadow mode and instant `KILL_SWITCH=1`, Go stdio JSON-RPC sidecars for Node.js/TypeScript/Python/Ruby hot paths, and a 15-tool `stdio` MCP server (`gograft setup` / `gograft mcp`) with strictly human-only cutover commands.
 
 ---
 
@@ -85,7 +85,8 @@ npx gograft --help
 | **TypeScript** | `adapters/source/typescript` | `jest` / `vitest` | Stdio JSON-RPC | ESM and CommonJS supported |
 | **JavaScript / Node.js** | `adapters/source/javascript` | `jest` / `vitest` | Stdio JSON-RPC | Node.js services and CLI tools |
 | **Python** | `adapters/source/python` | `pytest` | Stdio JSON-RPC (recommended) | C-Shared extension is experimental (GIL constraints) |
-| **Go** | `adapters/source/go` | `go test` | N/A (native Go) | `gograft modernize` creates `legacy/` + `modern/` |
+| **Ruby** | `adapters/source/ruby` | `rspec` / `minitest` | Stdio JSON-RPC | Rails, Sinatra, Rack, Sidekiq workers |
+| **Go** | `adapters/source/golang` | `go test` | N/A (native Go) | `gograft modernize` creates `legacy/` + `modern/` |
 
 ---
 
@@ -114,7 +115,7 @@ gograft promote --unit=pricing --dir=.
 
 ### 2. AI-Assisted Workflow (MCP)
 
-Register the 14-tool `stdio` MCP server (`gograft mcp`) with Claude Code, Cursor, Codex, Gemini, or OpenCode:
+Register the 15-tool `stdio` MCP server (`gograft mcp`) with Claude Code, Cursor, Codex, Gemini, or OpenCode:
 
 ```bash
 gograft setup
