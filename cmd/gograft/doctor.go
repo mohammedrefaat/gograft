@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mohammedrefaat/gograft/internal/adapterhost"
+	"github.com/mohammedrefaat/gograft/internal/audit"
 )
 
 func runDoctor(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
@@ -76,6 +77,10 @@ Diagnose workspace health, check .gitignore, and scan for leaked secrets.
 	}
 	if checkPassed["language_runtimes"] {
 		fmt.Fprintf(stdout, "[PASS] language_runtimes: required language runtimes (node, python, go) accessible on PATH\n")
+	}
+
+	if secretReport, err := audit.ScanSecrets(absPath); err == nil && len(secretReport.Hits) > 0 {
+		audit.WriteSecretWarnings(stderr, secretReport)
 	}
 
 	if !report.Healthy {

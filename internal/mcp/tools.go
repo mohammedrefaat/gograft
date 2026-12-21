@@ -24,11 +24,14 @@ import (
 	golangadapter "github.com/mohammedrefaat/gograft/adapters/source/golang"
 	jsadapter "github.com/mohammedrefaat/gograft/adapters/source/javascript"
 	pythonadapter "github.com/mohammedrefaat/gograft/adapters/source/python"
+	rubyadapter "github.com/mohammedrefaat/gograft/adapters/source/ruby"
 	tsadapter "github.com/mohammedrefaat/gograft/adapters/source/typescript"
 	"github.com/mohammedrefaat/gograft/internal/app/bench"
 	"github.com/mohammedrefaat/gograft/internal/app/fuzz"
 	"github.com/mohammedrefaat/gograft/internal/app/hotpath"
 	"github.com/mohammedrefaat/gograft/internal/app/profile"
+	"github.com/mohammedrefaat/gograft/internal/audit"
+	"github.com/mohammedrefaat/gograft/internal/audit/rules"
 	"github.com/mohammedrefaat/gograft/internal/bridge"
 	"github.com/mohammedrefaat/gograft/internal/gate"
 	"github.com/mohammedrefaat/gograft/internal/recorder"
@@ -36,7 +39,7 @@ import (
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
-// StandardToolNames lists the 14 allowed MCP tools.
+// StandardToolNames lists the 15 allowed MCP tools.
 var StandardToolNames = []string{
 	"status",
 	"claim_unit",
@@ -52,6 +55,7 @@ var StandardToolNames = []string{
 	"hotpath",
 	"fuzz_bench",
 	"shadow_status",
+	"audit_code",
 }
 
 // HumanOnlyControl describes a CLI-only privileged command never exposed via MCP (Execution Rule 4).
@@ -70,7 +74,7 @@ var HumanOnlyControls = []HumanOnlyControl{
 	{Name: "kill_switch", Description: "Kill-switch override and emergency fallback engagement"},
 }
 
-// GetToolDefinitions returns the schema for all 14 standard MCP tools.
+// GetToolDefinitions returns the schema for all 15 standard MCP tools.
 func GetToolDefinitions() []Tool {
 	return []Tool{
 		{
@@ -256,6 +260,17 @@ func GetToolDefinitions() []Tool {
 				},
 			},
 		},
+		{
+			Name:        "audit_code",
+			Description: "Run Go security audit rules (read-only) and return sanitized findings for a unit or directory.",
+			InputSchema: InputSchema{
+				Type: "object",
+				Properties: map[string]PropertyDef{
+					"unit_id": {Type: "string", Description: "Optional migration unit identifier."},
+					"dir":     {Type: "string", Description: "Optional directory within the workspace root to audit."},
+				},
+			},
+		},
 	}
 }
 
@@ -274,6 +289,7 @@ func (s *Server) registerStandardTools() {
 	s.tools["hotpath"] = s.handleHotpath
 	s.tools["fuzz_bench"] = s.handleFuzzBench
 	s.tools["shadow_status"] = s.handleShadowStatus
+	s.tools["audit_code"] = s.handleAuditCode
 }
 
 func resolveWorkspaceDir(rawDir string) string {
@@ -547,6 +563,7 @@ func registeredAdapterExtensions() map[string]string {
 		golangadapter.NewAdapter(),
 		pythonadapter.NewAdapter(),
 		tsadapter.NewAdapter(),
+		rubyadapter.NewAdapter(),
 		jsadapter.NewAdapter(),
 	}
 	extLang := make(map[string]string)
@@ -1587,5 +1604,79 @@ func (s *Server) handleShadowStatus(ctx context.Context, args json.RawMessage) (
 	data, _ := json.Marshal(res)
 	return &ToolCallResult{
 		Content: []ContentItem{{Type: "text", Text: string(data)}},
+	}, nil
+}
+
+// 15. audit_code (read-only, sanitized)
+func (s *Server) handleAuditCode(ctx context.Context, args json.RawMessage) (*ToolCallResult, error) {
+	var input struct {
+		UnitID string `json:"unit_id"`
+		Dir    string `json:"dir"`
+	}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &input); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+
+	target := resolveWorkspaceDir(input.Dir)
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return nil, fmt.Errorf("resolve audit directory: %w", err)
+	}
+	realRoot, err := filepath.EvalSymlinks(s.WorkspaceRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace root: %w", err)
+	}
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return nil, fmt.Errorf("FORBIDDEN: audit directory %q escapes workspace root", input.Dir)
+	}
+
+	patterns := []string{"./..."}
+	if input.UnitID != "" {
+		if filepath.IsAbs(input.UnitID) || strings.Contains(input.UnitID, "..") {
+			return nil, fmt.Errorf("FORBIDDEN: unit_id %q escapes workspace root", input.UnitID)
+		}
+		modernRoot := filepath.Join(realTarget, "modern")
+		unitModern := filepath.Join(modernRoot, filepath.Clean(input.UnitID))
+		if fi, err := os.Stat(unitModern); err == nil && fi.IsDir() {
+			resolvedUnit, err := filepath.EvalSymlinks(unitModern)
+			if err != nil {
+				return nil, fmt.Errorf("resolve unit directory: %w", err)
+			}
+			unitRel, err := filepath.Rel(realRoot, resolvedUnit)
+			if err != nil || unitRel == ".." || strings.HasPrefix(unitRel, ".."+string(os.PathSeparator)) {
+				return nil, fmt.Errorf("FORBIDDEN: unit_id %q escapes workspace root", input.UnitID)
+			}
+			realTarget = resolvedUnit
+		}
+	}
+
+	provider := rules.Provider()
+	report, err := audit.Run(ctx, audit.RunConfig{
+		Dir:       realTarget,
+		Patterns:  patterns,
+		Analyzers: provider.Analyzers,
+		Metadata:  provider.Metadata,
+		SkipTests: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("audit failed: %w", err)
+	}
+
+	const maxFindings = 100
+	if len(report.Findings) > maxFindings {
+		report.Findings = report.Findings[:maxFindings]
+		report.Notes = append(report.Notes, fmt.Sprintf("output truncated to first %d findings", maxFindings))
+	}
+
+	var buf bytes.Buffer
+	if err := (audit.JSONReporter{}).Report(&buf, report); err != nil {
+		return nil, fmt.Errorf("encode audit report: %w", err)
+	}
+
+	return &ToolCallResult{
+		Content: []ContentItem{{Type: "text", Text: s.sanitizer.WrapUntrusted(buf.String())}},
 	}, nil
 }

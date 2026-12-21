@@ -3,13 +3,8 @@ package analyzers
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
-	"strings"
 
+	"github.com/mohammedrefaat/gograft/internal/audit"
 	"golang.org/x/tools/go/analysis"
 )
 
@@ -28,60 +23,29 @@ type Diagnostic struct {
 	Message  string `json:"message"`
 }
 
-// CheckPackage inspects Go files in dir using the provided analyzers and returns all diagnostics.
+// CheckPackage inspects Go files in dir using the shared go/packages + go/analysis/checker
+// driver in internal/audit and returns all diagnostics in deterministic order.
 func CheckPackage(ctx context.Context, dir string, analyzers ...*analysis.Analyzer) ([]Diagnostic, error) {
 	if len(analyzers) == 0 {
 		analyzers = All()
 	}
 
-	fset := token.NewFileSet()
-	entries, err := os.ReadDir(dir)
+	report, err := audit.Run(ctx, audit.RunConfig{
+		Dir:       dir,
+		Patterns:  []string{"."},
+		Analyzers: analyzers,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to read directory %s: %w", dir, err)
+		return nil, err
 	}
 
-	pkgs := make(map[string][]*ast.File)
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-			continue
-		}
-		filePath := filepath.Join(dir, entry.Name())
-		f, err := parser.ParseFile(fset, filePath, nil, parser.ParseComments)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse file %s: %w", filePath, err)
-		}
-		pkgs[f.Name.Name] = append(pkgs[f.Name.Name], f)
+	diagnostics := make([]Diagnostic, 0, len(report.Findings))
+	for _, f := range report.Findings {
+		diagnostics = append(diagnostics, Diagnostic{
+			Analyzer: f.RuleID,
+			Pos:      fmt.Sprintf("%s:%d:%d", f.File, f.Line, f.Col),
+			Message:  f.Message,
+		})
 	}
-
-	var diagnostics []Diagnostic
-
-	for _, pkgFiles := range pkgs {
-		// Build pass per analyzer
-		for _, a := range analyzers {
-			pass := &analysis.Pass{
-				Analyzer: a,
-				Fset:     fset,
-				Files:    pkgFiles,
-				Report: func(d analysis.Diagnostic) {
-					posStr := fset.Position(d.Pos).String()
-					if rel, err := filepath.Rel(dir, posStr); err == nil {
-						posStr = rel
-					}
-					diagnostics = append(diagnostics, Diagnostic{
-						Analyzer: a.Name,
-						Pos:      posStr,
-						Message:  d.Message,
-					})
-				},
-			}
-
-			if a.Run != nil {
-				if _, err := a.Run(pass); err != nil {
-					return nil, fmt.Errorf("analyzer %s failed on %s: %w", a.Name, dir, err)
-				}
-			}
-		}
-	}
-
 	return diagnostics, nil
 }

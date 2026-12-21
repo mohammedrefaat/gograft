@@ -63,7 +63,7 @@ Run `gograft doctor` after `gograft init` and before publishing any pull request
 ## MCP Server Security Boundary
 
 <!-- BEGIN GENERATED: mcp-tools -->
-The MCP server (`gograft mcp`, `stdio` only) exposes **14 tools** (agent-accessible):
+The MCP server (`gograft mcp`, `stdio` only) exposes **15 tools** (agent-accessible):
 
 | Tool | Access | Purpose |
 | :--- | :--- | :--- |
@@ -81,6 +81,7 @@ The MCP server (`gograft mcp`, `stdio` only) exposes **14 tools** (agent-accessi
 | `hotpath` | Agent | Execute guided hot-path porting pipeline up to the human boundary; strictly stops before approval (Rule R-1). |
 | `fuzz_bench` | Agent | Run differential fuzz testing or latency/throughput benchmarking against recorded cases and target. |
 | `shadow_status` | Agent | Inspect front door shadow mode execution metrics, request counts, and mismatch logs (read-only). |
+| `audit_code` | Agent | Run Go security audit rules (read-only) and return sanitized findings for a unit or directory. |
 
 **Not exposed via MCP (CLI-only, Execution Rule 4):**
 
@@ -102,6 +103,18 @@ Shadow mode (`GOGRAFT_MODE=shadow`) runs the Go handler beside the original on r
 - Non-idempotent shadowing requires `--allow-side-effects` with an explicit warning
 - Shadow diffs are redacted in memory before being appended to `shadow_mismatches.jsonl`
 - A bounded worker pool prevents unbounded resource consumption; overflow is dropped and counted
+
+---
+
+## Security Engine (`internal/audit`) & Legacy Secrets
+
+See [ADR-006](docs/decisions/adr-006-security-engine-scope.md) and [ADR-008](docs/decisions/adr-008-gate-profile-staging.md) for the full scope and staged rollout:
+
+- **Scope & limits:** `gograft audit` and the `security` gate check complement (do not replace) `gosec`, `staticcheck`, `govulncheck`, CodeQL, and Semgrep. Every finding carries a `confidence` (`high`/`medium`/`low`). `gograft` does not claim zero false positives and does not maintain its own vulnerability database.
+- **No `--fix` over MCP:** `audit_code` is strictly read-only and wraps output through `sanitize.WrapUntrusted`.
+- **Two-phase legacy secrets handling:**
+  - `v0.2.0` (S8a): `gograft audit secrets`, `doctor`, `init`, and `record` warn on detected secrets (`file:line` and kind only — never the secret value).
+  - `v0.3.0` (S8b): `gograft view build` creates a best-effort redacted view. Because an agent with direct disk access can still read originals, the real boundary is running the agent inside a container/VM that mounts only the redacted view.
 
 ---
 

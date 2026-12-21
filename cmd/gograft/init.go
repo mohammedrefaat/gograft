@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mohammedrefaat/gograft/adapters/source/golang"
+	"github.com/mohammedrefaat/gograft/internal/audit"
 	"github.com/mohammedrefaat/gograft/internal/state"
 )
 
@@ -71,6 +72,10 @@ func runInit(global *GlobalFlags, args []string, stdout, stderr io.Writer) error
 		if len(modRes.Manifest.Units) > 0 {
 			fmt.Fprintf(stdout, "Planned units:   %d registered across %d waves\n", len(modRes.Manifest.Units), len(modRes.Manifest.Waves))
 		}
+	}
+
+	if secretReport, err := audit.ScanSecrets(absPath); err == nil && len(secretReport.Hits) > 0 {
+		audit.WriteSecretWarnings(stderr, secretReport)
 	}
 
 	return nil

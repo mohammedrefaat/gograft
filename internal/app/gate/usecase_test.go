@@ -83,7 +83,7 @@ func TestGate_Success_FullProfile(t *testing.T) {
 	assert.True(t, out.EvidenceSaved)
 	assert.NotEmpty(t, out.ScorecardPath)
 	assert.Equal(t, "0123456789abcdef0123456789abcdef01234567", out.CommitSHA)
-	assert.Len(t, out.Checks, len(internalgate.FullProfileChecks()))
+	assert.Len(t, out.Checks, len(internalgate.FullProfileChecks())+1, "full profile runs required checks plus advisory security check in v0.2.0")
 	assert.Equal(t, "api_compat", out.Checks[0].Name)
 	assert.Equal(t, "build", out.Checks[1].Name)
 

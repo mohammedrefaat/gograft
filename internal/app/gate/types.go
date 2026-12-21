@@ -7,12 +7,13 @@ type Input struct {
 	AllowMissingTools bool   `json:"allow_missing_tools"`
 	Dir               string `json:"dir"`
 	Scorecard         bool   `json:"scorecard"`
+	SecurityMode      string `json:"security_mode,omitempty"` // "", "advisory", "enforce", "strict"
 }
 
 // CheckResult details an individual check executed in the quality gate.
 type CheckResult struct {
 	Name       string   `json:"name"`
-	Status     string   `json:"status"` // "pass", "fail", "skipped"
+	Status     string   `json:"status"` // "pass", "fail", "skipped", "advisory"
 	DurationMS float64  `json:"duration_ms"`
 	Issues     []string `json:"issues,omitempty"`
 	Output     string   `json:"output,omitempty"`

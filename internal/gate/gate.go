@@ -30,6 +30,7 @@ func New(configs ...Config) *Runner {
 	}
 
 	executors := DefaultExecutors(cfg.AllowMissingTools)
+	executors[CheckSecurity] = NewSecurityExecutor(cfg.SecurityEnforce, cfg.SecurityStrict)
 	for k, v := range cfg.Executors {
 		executors[k] = v
 	}
@@ -62,6 +63,8 @@ func (r *Runner) Run(ctx context.Context) (*GateReport, error) {
 			report.Passed = false
 		case StatusSkipped:
 			report.SkippedCount++
+		case StatusAdvisory:
+			report.AdvisoryCount++
 		}
 	}
 
@@ -88,6 +91,9 @@ func (r *Runner) RunCheck(ctx context.Context, checkName string) (*CheckReport, 
 	if errors.Is(execErr, ErrSkipped) {
 		status = StatusSkipped
 		passed = false
+	} else if errors.Is(execErr, ErrAdvisory) {
+		status = StatusAdvisory
+		passed = true
 	} else if !passed || execErr != nil {
 		passed = false
 		status = StatusFail
