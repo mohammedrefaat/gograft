@@ -40,7 +40,7 @@ Repeat for all units in Wave 0. Once Wave 0 units are `Verified`, units in Wave 
 
 ### Phase 3: Strangler Bridge Integration
 For services with deep internal call graphs, use `gograft bridge` to generate sidecar bridges:
-- Allows legacy code (Node.js, Python) to call ported Go functions over stdio/IPC.
+- Allows legacy code (Node.js, Python, Ruby) to call ported Go functions over stdio/IPC.
 - Enables progressive performance improvements in production before the entire application is ported.
 
 ### Phase 4: Ingress Front Door & Shadow Mode

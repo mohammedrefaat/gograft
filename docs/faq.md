@@ -4,12 +4,13 @@
 **No.** `gograft` does not perform automatic AST translation or transpile legacy code into pseudo-Go. Automatic translators produce brittle, unidiomatic code that is difficult to maintain. With `gograft`, you or an AI agent write native, idiomatic Go, while `gograft` organizes the migration waves, records behavioral evidence from the original, deterministically replays cases, and verifies equivalence.
 
 ### What languages can gograft migrate?
-`gograft` `v0.1.0` supports:
+`gograft` `v0.2.0` supports:
 - **Go modernization:** Upgrading legacy Go (e.g. Go 1.12) to modern Go 1.27.5+ with standard tooling.
 - **Node.js / TypeScript:** Full support for CommonJS, ESM, Express/Fastify, and microservices.
 - **JavaScript:** Pure Node.js and JavaScript applications.
 - **Python:** CLI utilities, background workers, and FastAPI/Flask services.
-Additional backend and systems adapters (**Ruby**, **Java/Kotlin**, **PHP**, **C#/.NET**, **Rust**, **C/C++**) are planned on the [Milestone Roadmap](roadmap.md) following the standardized `adapterkit` contract.
+- **Ruby:** Rails, Sinatra, Rack, and Sidekiq workers (`Gemfile`/`require_relative` waves, RSpec/Minitest discovery, stdio JSON-RPC bridge).
+Additional backend and systems adapters (**Java/Kotlin**, **PHP**, **C#/.NET**, **Rust**, **C/C++**) are planned on the [Milestone Roadmap](roadmap.md) following the standardized `adapterkit` contract.
 
 ### What does "parity" mean in gograft?
 Per **Rule R-6**, parity is claimed **strictly and only for recorded and fuzzed inputs**. We never claim mathematical or unobserved equivalence. If an endpoint or feature was never recorded in `.gograft/cases/`, it is not certified as identical.

@@ -11,7 +11,7 @@ body:
     attributes:
       label: gograft Version
       description: Output of `gograft version`
-      placeholder: "gograft 0.1.0 (profile: full, jobs: 8)"
+      placeholder: "gograft 0.2.0 (profile: full, jobs: 8)"
     validations:
       required: true
   - type: input

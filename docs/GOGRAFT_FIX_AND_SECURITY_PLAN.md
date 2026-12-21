@@ -4,10 +4,11 @@ Reviewed: `main` @ `4e8e1ac` (2026-11-24) · **Plan Re-aligned:** 2026-12-10 (`v
 Repo: `github.com/mohammedrefaat/gograft`
 Audience: the coding agent that will execute this. One task = one branch = one PR.
 
-> **Status Sync (2026-12-10):**
+> **Status Sync (2026-12-21):**
 > - **Part A (`A1`–`A7`):** **Completed and shipped in `v0.1.0`** (earlier draft labels used `v1.1.0` before the public launch re-baseline to `v0.1.0`; `profile_version: "1.1.0"` and `schemas/v2/` remain unchanged per ADR-008/ADR-009).
 > - **`v0.1.1` (Shipped 2026-12-10):** Added automated npm publishing (`publish-npm` in `.github/workflows/release.yml`) and packaging hygiene.
-> - **Part B (`S0`–`S9`):** Pending implementation, aligned with [`docs/roadmap.md`](roadmap.md): **`v0.2.0`** (`S0–S5`, `S8a`) and **`v0.3.0`** (`S6`, `S3` required, `S8b`, `S7`, `S9`).
+> - **Part B `v0.2.0` (`S0`–`S5`, `S8a`) + Ruby Adapter:** **Completed and shipped in `v0.2.0`** (2026-12-21).
+> - **Part B `v0.3.0` (`S6`, `S3` required, `S8b`, `S7`, `S9`):** Pending implementation, aligned with [`docs/roadmap.md`](roadmap.md).
 
 ---
 
