@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-21
+
+### Changed
+- **Documentation & npm Packaging Sync**: Updated `README.md`, `README.ar.md`, `packaging/npm/README.md`, `packaging/npm/package.json` (`0.2.1`, added `ruby` keyword), `AGENTS.md` (added Rule 11 requiring docs updates for any new language or feature), `CLAUDE.md`, `ADOPTION_PLAYBOOK.md`, `docs/roadmap.md`, `docs/features.md`, `docs/faq.md`, `docs/index.html`, `docs/USER_GUIDE.md`, `docs/whole-apps.md`, `docs/pitfalls.md`, `docs/GOGRAFT_FIX_AND_SECURITY_PLAN.md`, and `.github/ISSUE_TEMPLATE/bug_report.yml` to reflect Ruby support, 33 CLI commands, 15 MCP tools, `adapters/source/golang`, and `v0.2.0`/`v0.2.1`.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
