@@ -135,7 +135,7 @@ gograft diff --unit=pricing --target=http://127.0.0.1:8082 --dir=.
 ### 3. سير العمل اليدوي مقابل المدعوم بالذكاء الاصطناعي
 
 - **سير العمل اليدوي:** يكتب المهندسون كود Go مباشرةً، ويشغّلون `replay` و`diff` و`gate`، ويتحكمون في `approve` و`promote` و`lift`.
-- **سير العمل المدعوم بالذكاء الاصطناعي (MCP):** شغّل `gograft setup` لتسجيل خادم MCP ذي 14 أداة عبر `stdio` (`gograft mcp`) مع Claude Code أو Cursor أو Codex أو Gemini أو OpenCode. يتلقى الوكيل بيانات وصفية منقّحة للوحدة وفروقات الاختبار، ويكتب كود Go ضمن النطاق، ويشغّل `verify_diff` و`run_gate` — بينما تبقى أوامر `approve` و`promote` و`lift` وتوجيه الحركة **أوامر CLI بيد الإنسان فقط**. راجع [docs/quickstart.md](docs/quickstart.md).
+- **سير العمل المدعوم بالذكاء الاصطناعي (MCP):** شغّل `gograft setup` لتسجيل خادم MCP ذي 15 أداة عبر `stdio` (`gograft mcp`) مع Claude Code أو Cursor أو Codex أو Gemini أو OpenCode. يتلقى الوكيل بيانات وصفية منقّحة للوحدة وفروقات الاختبار، ويكتب كود Go ضمن النطاق، ويشغّل `verify_diff` و`run_gate` — بينما تبقى أوامر `approve` و`promote` و`lift` وتوجيه الحركة **أوامر CLI بيد الإنسان فقط**. راجع [docs/quickstart.md](docs/quickstart.md).
 
 ---
 
@@ -147,6 +147,7 @@ gograft diff --unit=pricing --target=http://127.0.0.1:8082 --dir=.
 | **Python** | `adapters/source/python` | `pytest` | Stdio JSON-RPC (موصى به) | مكتبات C-Shared تجريبية بسبب قيود GIL |
 | **TypeScript** | `adapters/source/typescript` | `jest` / `vitest` | Stdio JSON-RPC | يدعم ESM وCommonJS |
 | **JavaScript** | `adapters/source/javascript` | `jest` / `vitest` | Stdio JSON-RPC | خدمات Node.js وأدوات CLI |
+| **Ruby** | `adapters/source/ruby` | `rspec` / `minitest` | Stdio JSON-RPC | تطبيقات Rails وSinatra وRack وعمال Sidekiq |
 
 ---
 
@@ -164,7 +165,7 @@ flowchart LR
 ```
 
 - **محلي بالكامل بدون Telemetry:** تُحفظ جميع الحالات والأدلة في `.gograft/` (والأقفال المؤقتة في `.gograft/local/` المستثنى من Git).
-- **حماية MCP:** الخادم `gograft mcp` يتيح 14 أداة للوكلاء عبر `stdio`، بينما تبقى أوامر `approve` و`promote` و`lift` و`shadow` محصورة بالـ CLI البشري فقط.
+- **حماية MCP:** الخادم `gograft mcp` يتيح 15 أداة للوكلاء عبر `stdio`، بينما تبقى أوامر `approve` و`promote` و`lift` و`shadow` محصورة بالـ CLI البشري فقط.
 
 ---
 

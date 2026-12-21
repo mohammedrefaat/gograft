@@ -133,7 +133,7 @@ gograft diff --unit=pricing --target=http://127.0.0.1:8082 --dir=.
 ### 3. Manual vs. AI-Assisted Workflows
 
 - **Manual Workflow:** Engineers write the Go implementation directly, run `replay` / `diff` / `gate`, and control `approve`, `promote`, and `lift`.
-- **AI-Assisted Workflow (MCP):** Run `gograft setup` to register the 14-tool `stdio` MCP server (`gograft mcp`) with Claude Code, Cursor, Codex, Gemini, or OpenCode. The agent receives sanitized unit metadata and diff mismatches, writes Go code in scope, and runs `verify_diff` / `run_gate`—while `approve`, `promote`, `lift`, and routing remain **human-only CLI commands**. See [docs/quickstart.md](docs/quickstart.md).
+- **AI-Assisted Workflow (MCP):** Run `gograft setup` to register the 15-tool `stdio` MCP server (`gograft mcp`) with Claude Code, Cursor, Codex, Gemini, or OpenCode. The agent receives sanitized unit metadata and diff mismatches, writes Go code in scope, and runs `verify_diff` / `run_gate`—while `approve`, `promote`, `lift`, and routing remain **human-only CLI commands**. See [docs/quickstart.md](docs/quickstart.md).
 
 ---
 
@@ -145,6 +145,7 @@ gograft diff --unit=pricing --target=http://127.0.0.1:8082 --dir=.
 | **Python** | `adapters/source/python` | `pytest` | Stdio JSON-RPC (recommended) | C-Shared extension is experimental (GIL constraints) |
 | **TypeScript** | `adapters/source/typescript` | `jest` / `vitest` | Stdio JSON-RPC | ESM and CommonJS supported |
 | **JavaScript** | `adapters/source/javascript` | `jest` / `vitest` | Stdio JSON-RPC | Node.js services and CLI tools |
+| **Ruby** | `adapters/source/ruby` | `rspec` / `minitest` | Stdio JSON-RPC | Rails, Sinatra, Rack, Sidekiq workers |
 
 ---
 
