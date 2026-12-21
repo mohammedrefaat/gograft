@@ -86,7 +86,7 @@ func IncrementFallback(workspaceRoot, unitID string) (int64, error) {
 	lockPath := targetPath + ".lock"
 	fileLock := flock.New(lockPath)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	locked, err := fileLock.TryLockContext(ctx, 10*time.Millisecond)
