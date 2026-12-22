@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -71,6 +72,15 @@ func writeTempSyncRename(targetPath string, data []byte) error {
 	return nil
 }
 
+var fallbackPathMutexes sync.Map // lockPath -> *sync.Mutex
+
+func lockFallbackPath(lockPath string) func() {
+	muIface, _ := fallbackPathMutexes.LoadOrStore(lockPath, &sync.Mutex{})
+	mu := muIface.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 // IncrementFallback atomically increments the durable fallback counter for unitID under .gograft/local/.
 func IncrementFallback(workspaceRoot, unitID string) (int64, error) {
 	if unitID == "" {
@@ -84,6 +94,11 @@ func IncrementFallback(workspaceRoot, unitID string) (int64, error) {
 	}
 
 	lockPath := targetPath + ".lock"
+	// Serialize same-process goroutines first to avoid OS file-lock polling starvation
+	// (notably on Windows CI runners), while keeping flock for cross-process safety.
+	unlockLocal := lockFallbackPath(lockPath)
+	defer unlockLocal()
+
 	fileLock := flock.New(lockPath)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
