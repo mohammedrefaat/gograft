@@ -3,9 +3,12 @@ package profile_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/mohammedrefaat/gograft/internal/app/profile"
+	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 	"github.com/mohammedrefaat/gograft/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -179,4 +182,99 @@ func TestProfile_LargeInt64CallCount(t *testing.T) {
 	data, err := json.Marshal(out)
 	require.NoError(t, err)
 	require.NoError(t, schemas.ValidateV2("profile.report.schema.json", data))
+}
+
+func TestProfile_DefaultPortNotSupported(t *testing.T) {
+	tests := []struct {
+		name     string
+		language string
+		files    map[string]string
+		unitID   string
+	}{
+		{
+			name:     "empty_go_manifest",
+			language: "go",
+			unitID:   "pkg/hash",
+		},
+		{
+			name:   "go_file_only",
+			files:  map[string]string{"main.go": "package main\nfunc main() {}\n"},
+			unitID: "main",
+		},
+		{
+			name:     "empty_typescript_manifest",
+			language: "typescript",
+			unitID:   "pkg/tokenizer",
+		},
+		{
+			name:   "typescript_file_only",
+			files:  map[string]string{"src/index.ts": "export const x = 1;\n"},
+			unitID: "src/index",
+		},
+		{
+			name:     "empty_python_manifest",
+			language: "python",
+			unitID:   "core/transform",
+		},
+		{
+			name:   "python_file_with_def",
+			files:  map[string]string{"calc.py": "def compute():\n    return 1\n"},
+			unitID: "calc",
+		},
+		{
+			name:   "empty_dir_unknown_language",
+			unitID: "unit-empty",
+		},
+		{
+			name:     "unsupported_ruby",
+			language: "ruby",
+			unitID:   "lib/foo",
+		},
+	}
+
+	forbidden := []string{
+		"parseTokenStream",
+		"src/parser.ts:88",
+		"FastHash",
+		"pkg/hash/hasher.go",
+		"compute_metrics",
+		"core/calculator.py",
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			if tc.language != "" {
+				manifestDir := filepath.Join(tempDir, ".gograft")
+				require.NoError(t, os.MkdirAll(manifestDir, 0755))
+				manifest := adapterkit.Manifest{
+					SchemaVersion:  adapterkit.SchemaVersionV1,
+					ProjectName:    tc.name,
+					SourceLanguage: tc.language,
+					TargetLanguage: "go",
+					Units:          []string{tc.unitID},
+				}
+				data, err := json.Marshal(manifest)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(manifestDir, "manifest.json"), data, 0644))
+			}
+			for rel, content := range tc.files {
+				full := filepath.Join(tempDir, rel)
+				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0755))
+				require.NoError(t, os.WriteFile(full, []byte(content), 0644))
+			}
+
+			out, err := profile.Run(context.Background(), profile.Input{
+				UnitID: tc.unitID,
+				Top:    5,
+				Dir:    tempDir,
+			})
+			require.Error(t, err)
+			assert.Nil(t, out)
+			assert.Contains(t, err.Error(), "not supported")
+			for _, f := range forbidden {
+				assert.NotContains(t, err.Error(), f)
+			}
+		})
+	}
 }

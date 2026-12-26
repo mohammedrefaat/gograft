@@ -6,9 +6,7 @@
   "type": "object",
   "required": [
     "unit_id",
-    "original",
     "go",
-    "speedup_ratio",
     "iterations",
     "warmup",
     "environment",

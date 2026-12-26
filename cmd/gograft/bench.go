@@ -20,13 +20,13 @@ func runBench(global *GlobalFlags, args []string, stdout, stderr io.Writer) erro
 		fmt.Fprintf(stdout, `Usage:
   gograft bench [flags]
 
-Execute latency, throughput, and memory allocation benchmarks comparing original and Go implementations.
+Execute latency, throughput, and memory allocation benchmarks for a Go target.
 
 Flags:
   --unit, -u <id>        Migration unit identifier (required)
   --iterations, -n <N>   Number of measured benchmark iterations (default: 100)
   --warmup <N>           Number of unmeasured warmup iterations (default: 10)
-  --target, -t <url|bin> Target executable or service base URL (optional)
+  --target, -t <url|bin> Target executable or service base URL (required)
   --dir, -d <path>       Path to workspace repository root (default: '.')
   --json                 Output benchmark report as JSON
   --help, -h             Show this help message
@@ -71,6 +71,10 @@ Exit Codes:
 		return exitErrorf(ExitCodeUsage, "flag --unit (-u) is required")
 	}
 
+	if *target == "" {
+		return exitErrorf(ExitCodeUsage, "flag --target (-t) is required")
+	}
+
 	absDir, err := filepath.Abs(*dirFlag)
 	if err != nil {
 		return exitErrorf(ExitCodeUsage, "failed to resolve directory path: %w", err)
@@ -111,18 +115,14 @@ func formatBenchMarkdown(w io.Writer, out *bench.Output) {
 	fmt.Fprintf(w, "**Summary:** %s\n\n", out.Summary)
 	fmt.Fprintf(w, "**Timestamp:** %s\n\n", out.Timestamp)
 
-	fmt.Fprintf(w, "## Performance Comparison\n\n")
-	origRuntime := out.Environment.OriginalRuntime
-	if origRuntime == "" {
-		origRuntime = "Original"
-	}
-	fmt.Fprintf(w, "| Metric | %s | Ported Go | Speedup Ratio |\n", origRuntime)
-	fmt.Fprintf(w, "| :--- | :--- | :--- | :--- |\n")
-	fmt.Fprintf(w, "| **p50 Latency** | %.0f ns | %.0f ns | **%.2fx** |\n", out.Original.P50NS, out.Go.P50NS, out.SpeedupRatio)
-	fmt.Fprintf(w, "| **p95 Latency** | %.0f ns | %.0f ns | - |\n", out.Original.P95NS, out.Go.P95NS)
-	fmt.Fprintf(w, "| **p99 Latency** | %.0f ns | %.0f ns | - |\n", out.Original.P99NS, out.Go.P99NS)
-	fmt.Fprintf(w, "| **Mean Latency** | %.0f ns | %.0f ns | - |\n", out.Original.MeanNS, out.Go.MeanNS)
-	fmt.Fprintf(w, "| **Throughput** | %.1f ops/sec | %.1f ops/sec | - |\n\n", out.Original.ThroughputOpsSec, out.Go.ThroughputOpsSec)
+	fmt.Fprintf(w, "## Go Benchmark Results\n\n")
+	fmt.Fprintf(w, "| Metric | Ported Go |\n")
+	fmt.Fprintf(w, "| :--- | :--- |\n")
+	fmt.Fprintf(w, "| **p50 Latency** | %.0f ns |\n", out.Go.P50NS)
+	fmt.Fprintf(w, "| **p95 Latency** | %.0f ns |\n", out.Go.P95NS)
+	fmt.Fprintf(w, "| **p99 Latency** | %.0f ns |\n", out.Go.P99NS)
+	fmt.Fprintf(w, "| **Mean Latency** | %.0f ns |\n", out.Go.MeanNS)
+	fmt.Fprintf(w, "| **Throughput** | %.1f ops/sec |\n\n", out.Go.ThroughputOpsSec)
 
 	fmt.Fprintf(w, "## Memory Allocations (Go Implementation)\n\n")
 	fmt.Fprintf(w, "- **Allocs / Op:** %d\n", out.Go.AllocsPerOp)
@@ -134,7 +134,6 @@ func formatBenchMarkdown(w io.Writer, out *bench.Output) {
 	fmt.Fprintf(w, "| **CPU Model** | %s |\n", out.Environment.CPUModel)
 	fmt.Fprintf(w, "| **Operating System** | %s |\n", out.Environment.OS)
 	fmt.Fprintf(w, "| **Go Version** | %s |\n", out.Environment.GoVersion)
-	fmt.Fprintf(w, "| **Original Runtime** | %s |\n", out.Environment.OriginalRuntime)
 	fmt.Fprintf(w, "| **CPU Cores** | %d |\n", out.Environment.Cores)
 	fmt.Fprintf(w, "| **Measured Iterations** | %d |\n", out.Iterations)
 	fmt.Fprintf(w, "| **Warmup Iterations** | %d |\n\n", out.Warmup)

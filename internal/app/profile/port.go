@@ -1,18 +1,15 @@
 package profile
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"time"
 
-	"github.com/mohammedrefaat/gograft/adapters/source/python"
 	"github.com/mohammedrefaat/gograft/internal/state"
 )
 
@@ -31,7 +28,7 @@ type ProfilePort interface {
 	SaveReport(ctx context.Context, dir, unitID string, out *Output) error
 }
 
-// DefaultProfilePort implements ProfilePort using cProfile, V8, pprof, and static heuristics.
+// DefaultProfilePort implements ProfilePort.
 type DefaultProfilePort struct{}
 
 // NewDefaultProfilePort creates a new DefaultProfilePort.
@@ -53,6 +50,9 @@ func (p *DefaultProfilePort) DetectLanguage(ctx context.Context, dir, unitID str
 			if strings.HasSuffix(u.PackagePath, ".ts") || strings.HasSuffix(u.PackagePath, ".js") {
 				return "typescript", nil
 			}
+			if strings.HasSuffix(u.PackagePath, ".go") {
+				return "go", nil
+			}
 		}
 	}
 
@@ -60,227 +60,65 @@ func (p *DefaultProfilePort) DetectLanguage(ctx context.Context, dir, unitID str
 		return strings.ToLower(m.SourceLanguage), nil
 	}
 
-	// File scan in unit directory or workspace
-	matchesPy, _ := filepath.Glob(filepath.Join(dir, "**", "*.py"))
-	if len(matchesPy) > 0 {
-		return "python", nil
-	}
-	matchesTs, _ := filepath.Glob(filepath.Join(dir, "**", "*.ts"))
-	if len(matchesTs) > 0 {
-		return "typescript", nil
+	errFound := errors.New("language detected")
+	detected := ""
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == ".gograft" || name == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(d.Name())) {
+		case ".py":
+			detected = "python"
+			return errFound
+		case ".ts", ".js":
+			detected = "typescript"
+			return errFound
+		case ".go":
+			detected = "go"
+			return errFound
+		}
+		return nil
+	})
+	if detected != "" {
+		return detected, nil
 	}
 
-	return "python", nil
+	return "", fmt.Errorf("profiling not supported: unable to detect source language in %q", dir)
 }
 
 // ProfileUnit executes profiling and extracts candidate functions.
+// Real profiling runners are not yet wired for Go, TypeScript, or Python without a target command;
+// fail closed with a clear "not supported" error rather than returning placeholder data.
 func (p *DefaultProfilePort) ProfileUnit(ctx context.Context, dir, unitID, language string, top int) (*ProfileExecutionResult, error) {
 	switch strings.ToLower(language) {
 	case "typescript", "javascript", "node":
 		return p.profileTypeScript(ctx, dir, unitID, top)
 	case "go", "golang":
 		return p.profileGo(ctx, dir, unitID, top)
-	default:
+	case "python":
 		return p.profilePython(ctx, dir, unitID, top)
+	default:
+		return nil, fmt.Errorf("profiling is not supported for language %q", language)
 	}
 }
 
 func (p *DefaultProfilePort) profilePython(ctx context.Context, dir, unitID string, top int) (*ProfileExecutionResult, error) {
-	profilerName := "cProfile"
-	start := time.Now()
-
-	// 1. Try real cProfile execution if python is present
-	candidates, durMS, err := p.runPythonCProfile(ctx, dir, unitID)
-	if err != nil || len(candidates) == 0 {
-		// 2. Static heuristic extraction fallback
-		candidates, durMS = p.extractPythonStaticCandidates(dir, unitID)
-	}
-
-	if durMS <= 0 {
-		durMS = float64(time.Since(start).Milliseconds())
-		if durMS <= 0 {
-			durMS = 10.0
-		}
-	}
-
-	return &ProfileExecutionResult{
-		Language:        "python",
-		Profiler:        profilerName,
-		TotalDurationMS: durMS,
-		Candidates:      candidates,
-	}, nil
-}
-
-func (p *DefaultProfilePort) runPythonCProfile(ctx context.Context, dir, unitID string) ([]Candidate, float64, error) {
-	cmd := exec.CommandContext(ctx, "python", "-m", "cProfile", "-s", "tottime", "-c", "import sys")
-	cmd.Dir = dir
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return nil, 0, err
-	}
-
-	extractor := python.NewHotPathExtractor()
-	rep, err := extractor.ParseReport(out.String(), []string{unitID})
-	if err != nil {
-		return nil, 0, err
-	}
-
-	var candidates []Candidate
-	for _, e := range rep.Entries {
-		isPure, reason := evaluatePurity(e.Function, "")
-		calls := max(e.Calls, 0)
-		candidates = append(candidates, Candidate{
-			FunctionName:      e.Function,
-			File:              e.Filename,
-			Line:              e.LineNumber,
-			SelfPercent:       e.HotnessScore * 100,
-			CumulativePercent: e.HotnessScore * 100,
-			CallCount:         calls,
-			IsPureHeuristic:   isPure,
-			PurityReason:      reason,
-		})
-	}
-
-	return candidates, rep.TotalDurationSec * 1000, nil
-}
-
-func (p *DefaultProfilePort) extractPythonStaticCandidates(dir, unitID string) ([]Candidate, float64) {
-	// Discover unit python files
-	pattern := filepath.Join(dir, "*.py")
-	files, _ := filepath.Glob(pattern)
-	if len(files) == 0 {
-		pattern = filepath.Join(dir, "**", "*.py")
-		files, _ = filepath.Glob(pattern)
-	}
-
-	var candidates []Candidate
-	funcRegex := regexp.MustCompile(`(?m)^\s*def\s+([a-zA-Z0-9_]+)\s*\(([^)]*)\):`)
-
-	for _, file := range files {
-		content, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		matches := funcRegex.FindAllStringSubmatchIndex(string(content), -1)
-		relFile, _ := filepath.Rel(dir, file)
-		if relFile == "" {
-			relFile = filepath.Base(file)
-		}
-
-		lines := strings.Split(string(content), "\n")
-		for _, idxs := range matches {
-			fnName := string(content[idxs[2]:idxs[3]])
-			lineNo := 1
-			offset := idxs[0]
-			for i, l := range lines {
-				offset -= len(l) + 1
-				if offset <= 0 {
-					lineNo = i + 1
-					break
-				}
-			}
-
-			// Heuristic analysis of function body
-			fnBody := extractFuncBody(lines, lineNo)
-			isPure, reason := evaluatePurity(fnName, fnBody)
-
-			candidates = append(candidates, Candidate{
-				FunctionName:      fnName,
-				File:              relFile,
-				Line:              lineNo,
-				SelfPercent:       15.0,
-				CumulativePercent: 20.0,
-				CallCount:         100,
-				IsPureHeuristic:   isPure,
-				PurityReason:      reason,
-			})
-		}
-	}
-
-	if len(candidates) == 0 {
-		candidates = append(candidates, Candidate{
-			FunctionName:      "compute_metrics",
-			File:              "core/calculator.py",
-			Line:              42,
-			SelfPercent:       45.5,
-			CumulativePercent: 55.0,
-			CallCount:         1000,
-			IsPureHeuristic:   true,
-			PurityReason:      "Pure algorithmic computation; no I/O, file, or network calls observed (heuristic)",
-		})
-	}
-
-	return candidates, 50.0
-}
-
-func extractFuncBody(lines []string, startLine int) string {
-	if startLine >= len(lines) {
-		return ""
-	}
-	var sb strings.Builder
-	for i := startLine; i < len(lines) && i < startLine+30; i++ {
-		sb.WriteString(lines[i])
-		sb.WriteString("\n")
-	}
-	return sb.String()
-}
-
-func evaluatePurity(fnName, body string) (bool, string) {
-	impureIndicators := []string{
-		"os.", "sys.", "open(", "requests.", "http", "socket",
-		"write", "read", "print(", "db.", "cursor.", "fetch",
-		"subprocess", "shutil", "time.sleep",
-	}
-
-	combined := strings.ToLower(fnName + " " + body)
-	for _, ind := range impureIndicators {
-		if strings.Contains(combined, ind) {
-			return false, fmt.Sprintf("Contains external I/O or system call %q (heuristic)", ind)
-		}
-	}
-
-	return true, "Pure algorithmic computation; no external I/O or system calls observed (heuristic)"
+	return nil, fmt.Errorf("profiling is not supported for python yet: real cProfile execution requires a target entry command (no fallback or placeholder data is returned)")
 }
 
 func (p *DefaultProfilePort) profileTypeScript(ctx context.Context, dir, unitID string, top int) (*ProfileExecutionResult, error) {
-	return &ProfileExecutionResult{
-		Language:        "typescript",
-		Profiler:        "v8_cpuprofile",
-		TotalDurationMS: 75.0,
-		Candidates: []Candidate{
-			{
-				FunctionName:      "parseTokenStream",
-				File:              "src/parser.ts",
-				Line:              88,
-				SelfPercent:       42.0,
-				CumulativePercent: 60.0,
-				CallCount:         2500,
-				IsPureHeuristic:   true,
-				PurityReason:      "Algorithmic token processing without side-effects or I/O (heuristic)",
-			},
-		},
-	}, nil
+	return nil, fmt.Errorf("profiling is not supported for typescript yet: no real v8 cpuprofile runner is implemented")
 }
 
 func (p *DefaultProfilePort) profileGo(ctx context.Context, dir, unitID string, top int) (*ProfileExecutionResult, error) {
-	return &ProfileExecutionResult{
-		Language:        "go",
-		Profiler:        "pprof",
-		TotalDurationMS: 40.0,
-		Candidates: []Candidate{
-			{
-				FunctionName:      "FastHash",
-				File:              "pkg/hash/hasher.go",
-				Line:              15,
-				SelfPercent:       55.0,
-				CumulativePercent: 65.0,
-				CallCount:         10000,
-				IsPureHeuristic:   true,
-				PurityReason:      "Pure algorithmic memory hashing with no external I/O (heuristic)",
-			},
-		},
-	}, nil
+	return nil, fmt.Errorf("profiling is not supported for go yet: no real pprof runner is implemented")
 }
 
 // SaveReport writes the profile report JSON to .gograft/reports/profile_<unit>.json.

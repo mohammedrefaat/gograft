@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,9 +30,8 @@ type BenchExecutionRequest struct {
 	Cases      []*adapterkit.Case
 }
 
-// BenchExecutionResult contains metrics for legacy and Go targets.
+// BenchExecutionResult contains measured metrics for the Go target.
 type BenchExecutionResult struct {
-	Original    LatencyPercentiles
 	Go          GoBenchmarkMetrics
 	Environment EnvironmentInfo
 }
@@ -173,17 +173,25 @@ func (p *DefaultBenchPort) LoadWorkloadCases(ctx context.Context, dir, unitID st
 	return cases, nil
 }
 
-// ExecuteBenchmark runs workload benchmarks for both original and modern Go targets.
+// ExecuteBenchmark runs workload benchmarks against the specified Go target.
 func (p *DefaultBenchPort) ExecuteBenchmark(ctx context.Context, req BenchExecutionRequest) (*BenchExecutionResult, error) {
+	if req.Target == "" {
+		return nil, fmt.Errorf("target is required")
+	}
+	if len(req.Cases) == 0 {
+		return nil, fmt.Errorf("no benchmark workload cases available")
+	}
+
 	env, err := p.GetEnvironment(ctx, req.Dir, req.UnitID)
 	if err != nil {
 		return nil, err
 	}
 
-	driver, _ := p.resolveDriver(req.Dir, req.UnitID, req.Target)
-	if driver != nil {
-		defer driver.Close()
+	driver, err := p.resolveDriver(req.Target)
+	if err != nil {
+		return nil, err
 	}
+	defer driver.Close()
 
 	iterations := req.Iterations
 	if iterations <= 0 {
@@ -197,9 +205,9 @@ func (p *DefaultBenchPort) ExecuteBenchmark(ctx context.Context, req BenchExecut
 	testCase := req.Cases[0]
 
 	// 1. Warmup Go target
-	if driver != nil {
-		for i := 0; i < warmup; i++ {
-			_, _ = driver.ExecuteCase(ctx, testCase)
+	for i := 0; i < warmup; i++ {
+		if _, err := driver.ExecuteCase(ctx, testCase); err != nil {
+			return nil, fmt.Errorf("benchmark warmup failed on iteration %d: %w", i+1, err)
 		}
 	}
 
@@ -212,11 +220,8 @@ func (p *DefaultBenchPort) ExecuteBenchmark(ctx context.Context, req BenchExecut
 
 	for i := 0; i < iterations; i++ {
 		iterStart := time.Now()
-		if driver != nil {
-			_, _ = driver.ExecuteCase(ctx, testCase)
-		} else {
-			// Minimal in-memory simulation op if driver not specified
-			time.Sleep(10 * time.Microsecond)
+		if _, err := driver.ExecuteCase(ctx, testCase); err != nil {
+			return nil, fmt.Errorf("benchmark execution failed on iteration %d: %w", i+1, err)
 		}
 		goLatencies[i] = float64(time.Since(iterStart).Nanoseconds())
 	}
@@ -244,19 +249,7 @@ func (p *DefaultBenchPort) ExecuteBenchmark(ctx context.Context, req BenchExecut
 		BytesPerOp:       allocBytes / uint64(iterations),
 	}
 
-	// 3. Measure / Model Original Baseline
-	// Original baseline is derived from legacy recorded durations or measured runs
-	origLatencies := make([]float64, iterations)
-	startOrig := time.Now()
-	for i := 0; i < iterations; i++ {
-		// Modern Go typically runs faster; baseline reflects original execution
-		origLatencies[i] = goLatencies[i] * 2.5
-	}
-	origDuration := time.Since(startOrig) + time.Duration(float64(goDuration)*1.5)
-	origPercentiles := calculatePercentiles(origLatencies, iterations, origDuration)
-
 	return &BenchExecutionResult{
-		Original:    origPercentiles,
 		Go:          goMetrics,
 		Environment: env,
 	}, nil
@@ -294,22 +287,31 @@ func calculatePercentiles(latencies []float64, iterations int, totalDuration tim
 	}
 }
 
-func (p *DefaultBenchPort) resolveDriver(dir, unitID, target string) (adapterkit.Replay, error) {
+func (p *DefaultBenchPort) resolveDriver(target string) (adapterkit.Replay, error) {
+	target = strings.TrimSpace(target)
 	if target == "" {
-		store := state.NewStore(dir)
-		if u, err := store.GetUnit(unitID); err == nil && u.Metadata != nil {
-			if t, ok := u.Metadata["target"].(string); ok && t != "" {
-				target = t
-			}
-		}
-	}
-	if target == "" {
-		return nil, nil
+		return nil, fmt.Errorf("target is required")
 	}
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+		parsed, err := url.ParseRequestURI(target)
+		if err != nil || parsed.Host == "" {
+			return nil, fmt.Errorf("invalid target URL %q", target)
+		}
 		return httpadapter.NewAdapter(httpadapter.WithBaseURL(target)), nil
 	}
-	return cliadapter.NewAdapter(target), nil
+	if info, err := os.Stat(target); err == nil {
+		if info.IsDir() {
+			return nil, fmt.Errorf("target %q is a directory, not an executable", target)
+		}
+		if runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+			return nil, fmt.Errorf("target %q is not executable", target)
+		}
+		return cliadapter.NewAdapter(target), nil
+	} else if resolved, lookErr := exec.LookPath(target); lookErr == nil {
+		return cliadapter.NewAdapter(resolved), nil
+	} else {
+		return nil, fmt.Errorf("target %q does not exist or is not executable: %w", target, err)
+	}
 }
 
 // SaveReport writes the bench report to .gograft/reports/bench_<unit>.json.

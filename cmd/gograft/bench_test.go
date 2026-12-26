@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,20 +34,53 @@ func TestCLI_BenchHelp(t *testing.T) {
 }
 
 func TestCLI_BenchValidationErrors(t *testing.T) {
-	t.Run("missing_unit", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		err := runCLI([]string{"bench"}, &stdout, &stderr)
-		require.Error(t, err)
-		assert.Equal(t, ExitCodeUsage, GetExitCode(err))
-		assert.Contains(t, err.Error(), "flag --unit (-u) is required")
-	})
+	tempDir := t.TempDir()
 
-	t.Run("invalid_flag", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		err := runCLI([]string{"bench", "--unit=pkg/test", "--invalid-flag"}, &stdout, &stderr)
-		require.Error(t, err)
-		assert.Equal(t, ExitCodeUsage, GetExitCode(err))
-	})
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+		wantErr  string
+	}{
+		{
+			name:     "missing_unit",
+			args:     []string{"bench"},
+			wantCode: ExitCodeUsage,
+			wantErr:  "flag --unit (-u) is required",
+		},
+		{
+			name:     "missing_target",
+			args:     []string{"bench", "--unit=pkg/test"},
+			wantCode: ExitCodeUsage,
+			wantErr:  "flag --target (-t) is required",
+		},
+		{
+			name:     "nonexistent_target",
+			args:     []string{"bench", "--unit=pkg/test", "--target=" + filepath.Join(tempDir, "missing-bin"), "--dir=" + tempDir},
+			wantCode: ExitCodeInternal,
+			wantErr:  "does not exist or is not executable",
+		},
+		{
+			name:     "invalid_flag",
+			args:     []string{"bench", "--unit=pkg/test", "--invalid-flag"},
+			wantCode: ExitCodeUsage,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			err := runCLI(tc.args, &stdout, &stderr)
+			require.Error(t, err)
+			assert.Equal(t, tc.wantCode, GetExitCode(err))
+			if tc.wantErr != "" {
+				assert.Contains(t, err.Error(), tc.wantErr)
+			}
+			assert.NotContains(t, stdout.String(), "Benchmark Report")
+			assert.NotContains(t, stdout.String(), "speedup_ratio")
+			assert.NotContains(t, stdout.String(), "2.5")
+		})
+	}
 }
 
 func setupBenchWorkspace(t *testing.T, unitID string) (string, *httptest.Server) {
@@ -112,7 +143,11 @@ func TestCLI_BenchDogfoodService(t *testing.T) {
 
 		out := stdout.String()
 		assert.Contains(t, out, "# Benchmark Report: unit `pkg/currency`")
-		assert.Contains(t, out, "## Performance Comparison")
+		assert.Contains(t, out, "## Go Benchmark Results")
+		assert.NotContains(t, out, "Performance Comparison")
+		assert.NotContains(t, out, "Speedup Ratio")
+		assert.NotContains(t, out, "Original Runtime")
+		assert.NotContains(t, out, "2.5")
 		assert.Contains(t, out, "p50 Latency")
 		assert.Contains(t, out, "p95 Latency")
 		assert.Contains(t, out, "p99 Latency")
@@ -151,10 +186,12 @@ func TestCLI_BenchDogfoodService(t *testing.T) {
 		assert.Equal(t, "pkg/currency", report["unit_id"])
 		assert.Equal(t, float64(40), report["iterations"])
 		assert.Equal(t, float64(5), report["warmup"])
-		assert.NotNil(t, report["original"])
+		assert.NotContains(t, report, "original")
+		assert.NotContains(t, report, "speedup_ratio")
 		assert.NotNil(t, report["go"])
 		assert.NotNil(t, report["environment"])
 		assert.NotEmpty(t, report["summary"])
+		assert.NotContains(t, report["summary"], "faster than original")
 
 		// Confirm report was persisted under .gograft/reports/bench_pkg_currency.json
 		reportPath := filepath.Join(tempDir, ".gograft", "reports", "bench_pkg_currency.json")
@@ -165,8 +202,6 @@ func TestCLI_BenchDogfoodService(t *testing.T) {
 func TestCLI_BenchReproducibility(t *testing.T) {
 	tempDir, server := setupBenchWorkspace(t, "pkg/currency")
 	defer server.Close()
-
-	var speedups []float64
 
 	for i := 0; i < 3; i++ {
 		var stdout, stderr bytes.Buffer
@@ -182,8 +217,7 @@ func TestCLI_BenchReproducibility(t *testing.T) {
 		require.NoError(t, err)
 
 		var report struct {
-			SpeedupRatio float64 `json:"speedup_ratio"`
-			Go           struct {
+			Go struct {
 				P50NS float64 `json:"p50_ns"`
 			} `json:"go"`
 			Environment struct {
@@ -192,19 +226,6 @@ func TestCLI_BenchReproducibility(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
 		require.NotEmpty(t, report.Environment.CPUModel, "CPU model must be populated for reproducibility")
-		speedups = append(speedups, report.SpeedupRatio)
-	}
-
-	// Calculate mean speedup
-	sum := 0.0
-	for _, s := range speedups {
-		sum += s
-	}
-	mean := sum / float64(len(speedups))
-
-	for i, s := range speedups {
-		diffRatio := math.Abs(s-mean) / mean
-		assert.True(t, diffRatio <= 0.10,
-			fmt.Sprintf("run %d speedup %.2f drifted by %.1f%% from mean %.2f (must be within ±10%%)", i+1, s, diffRatio*100, mean))
+		assert.GreaterOrEqual(t, report.Go.P50NS, 0.0)
 	}
 }
