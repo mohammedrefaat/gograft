@@ -342,3 +342,248 @@ func TestBuildReportAndSaveMismatchCase(t *testing.T) {
 	assert.Contains(t, string(data), "case-001")
 	assert.Contains(t, string(data), "exact byte mismatch")
 }
+
+func TestDefaultModeForOutput(t *testing.T) {
+	tests := []struct {
+		name     string
+		expected *adapterkit.CaseOutput
+		actual   *adapterkit.CaseOutput
+		wantMode string
+		wantHTTP bool
+	}{
+		{
+			name:     "CLI output with stdout and exit code",
+			expected: &adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=999999\n", ExitCode: 0},
+			wantMode: comparator.ModeExact,
+			wantHTTP: false,
+		},
+		{
+			name:     "empty outputs default to exact CLI mode",
+			expected: &adapterkit.CaseOutput{},
+			actual:   &adapterkit.CaseOutput{},
+			wantMode: comparator.ModeExact,
+			wantHTTP: false,
+		},
+		{
+			name:     "HTTP output with status code keeps http_contract",
+			expected: &adapterkit.CaseOutput{StatusCode: 200, Body: `{"ok":true}`},
+			actual:   &adapterkit.CaseOutput{StatusCode: 200, Body: `{"ok":true}`},
+			wantMode: comparator.ModeHTTPContract,
+			wantHTTP: true,
+		},
+		{
+			name:     "HTTP output with headers only keeps http_contract",
+			expected: &adapterkit.CaseOutput{Headers: map[string]string{"Content-Type": "text/plain"}},
+			actual:   &adapterkit.CaseOutput{},
+			wantMode: comparator.ModeHTTPContract,
+			wantHTTP: true,
+		},
+		{
+			name:     "actual HTTP status code marks HTTP output",
+			expected: &adapterkit.CaseOutput{},
+			actual:   &adapterkit.CaseOutput{StatusCode: 500},
+			wantMode: comparator.ModeHTTPContract,
+			wantHTTP: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.wantHTTP, comparator.IsHTTPOutput(tt.expected, tt.actual))
+			assert.Equal(t, tt.wantMode, comparator.DefaultModeForOutput(tt.expected, tt.actual))
+		})
+	}
+}
+
+func TestCompareCaseOutput_CLIDefaultAndStderrAndExitCode(t *testing.T) {
+	c := comparator.New()
+
+	tests := []struct {
+		name     string
+		mode     string
+		expected *adapterkit.CaseOutput
+		actual   *adapterkit.CaseOutput
+		wantPass bool
+		wantPath string
+		wantMode string
+	}{
+		{
+			name:     "F1 reproduction: total=100 vs total=999999 fails under default mode",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=999999\n", ExitCode: 0},
+			wantPass: false,
+			wantPath: "stdout",
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "wrong exit code 7 vs 0 fails under default mode",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 7},
+			wantPass: false,
+			wantPath: "exit_code",
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "wrong exit code 0 vs 2 fails under default mode",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{Stdout: "", Stderr: "bad arg\n", ExitCode: 2},
+			actual:   &adapterkit.CaseOutput{Stdout: "", Stderr: "bad arg\n", ExitCode: 0},
+			wantPass: false,
+			wantPath: "exit_code",
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "matching non-zero exit code and stderr passes",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{Stdout: "", Stderr: "bad arg\n", ExitCode: 2},
+			actual:   &adapterkit.CaseOutput{Stdout: "", Stderr: "bad arg\n", ExitCode: 2},
+			wantPass: true,
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "extra stdout where none was expected fails",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{Stdout: "", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: "unexpected line\n", ExitCode: 0},
+			wantPass: false,
+			wantPath: "stdout",
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "extra stderr where none was expected fails (exact stderr policy)",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{Stdout: "total=100\n", Stderr: "", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=100\n", Stderr: "warning: extra\n", ExitCode: 0},
+			wantPass: false,
+			wantPath: "stderr",
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "missing expected stderr fails (exact stderr policy)",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{Stdout: "", Stderr: "fatal: invalid input\n", ExitCode: 1},
+			actual:   &adapterkit.CaseOutput{Stdout: "", Stderr: "", ExitCode: 1},
+			wantPass: false,
+			wantPath: "stderr",
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "differing stderr fails (exact stderr policy)",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{Stdout: "ok\n", Stderr: "warn A\n", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: "ok\n", Stderr: "warn B\n", ExitCode: 0},
+			wantPass: false,
+			wantPath: "stderr",
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "correct CLI port passes",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{Stdout: "total=100\n", Stderr: "", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=100\n", Stderr: "", ExitCode: 0},
+			wantPass: true,
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "HTTP case unchanged under default mode",
+			mode:     "",
+			expected: &adapterkit.CaseOutput{StatusCode: 200, Headers: map[string]string{"Content-Type": "application/json"}, Body: `{"a":1,"b":2}`, Stdout: `{"a":1,"b":2}`},
+			actual:   &adapterkit.CaseOutput{StatusCode: 200, Headers: map[string]string{"content-type": "application/json"}, Body: `{"b":2,"a":1}`, Stdout: `{"b":2,"a":1}`},
+			wantPass: true,
+			wantMode: comparator.ModeHTTPContract,
+		},
+		{
+			name:     "explicit http_contract on CLI case still fails on wrong exit code",
+			mode:     comparator.ModeHTTPContract,
+			expected: &adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 7},
+			wantPass: false,
+			wantPath: "exit_code",
+			wantMode: comparator.ModeHTTPContract,
+		},
+		{
+			name:     "explicit structural_json on CLI case still fails on wrong exit code",
+			mode:     comparator.ModeStructuralJSON,
+			expected: &adapterkit.CaseOutput{Stdout: `{"total":100}`, Body: map[string]any{"total": 100}, ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: `{"total":100}`, Body: map[string]any{"total": 100}, ExitCode: 7},
+			wantPass: false,
+			wantPath: "exit_code",
+			wantMode: comparator.ModeStructuralJSON,
+		},
+		{
+			name:     "explicit structural_json on CLI case wins for JSON payload when exit code matches",
+			mode:     comparator.ModeStructuralJSON,
+			expected: &adapterkit.CaseOutput{Stdout: `{"a":1,"b":2}`, Body: `{"a":1,"b":2}`, ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: `{"b": 2, "a": 1}`, Body: `{"b": 2, "a": 1}`, ExitCode: 0},
+			wantPass: true,
+			wantMode: comparator.ModeStructuralJSON,
+		},
+		{
+			name:     "explicit effect_multiset on CLI case still fails on wrong exit code",
+			mode:     comparator.ModeEffectMultiset,
+			expected: &adapterkit.CaseOutput{Stdout: "ok\n", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{Stdout: "ok\n", ExitCode: 7},
+			wantPass: false,
+			wantPath: "exit_code",
+			wantMode: comparator.ModeEffectMultiset,
+		},
+		{
+			name:     "explicit error_equivalence on CLI case fails on wrong exit code",
+			mode:     comparator.ModeErrorEquivalence,
+			expected: &adapterkit.CaseOutput{ErrorMessage: "boom", ExitCode: 0},
+			actual:   &adapterkit.CaseOutput{ErrorMessage: "boom", ExitCode: 7},
+			wantPass: false,
+			wantPath: "exit_code",
+			wantMode: comparator.ModeErrorEquivalence,
+		},
+		{
+			name:     "nil actual payload fails closed without panic in exact mode",
+			mode:     comparator.ModeExact,
+			expected: &adapterkit.CaseOutput{Stdout: "total=100\n"},
+			actual:   nil,
+			wantPass: false,
+			wantPath: "$",
+			wantMode: comparator.ModeExact,
+		},
+		{
+			name:     "nil actual payload fails closed without panic in structural_json mode",
+			mode:     comparator.ModeStructuralJSON,
+			expected: &adapterkit.CaseOutput{Body: `{"total":100}`},
+			actual:   nil,
+			wantPass: false,
+			wantPath: "$",
+			wantMode: comparator.ModeStructuralJSON,
+		},
+		{
+			name:     "nil actual payload fails closed without panic in error_equivalence mode",
+			mode:     comparator.ModeErrorEquivalence,
+			expected: &adapterkit.CaseOutput{ErrorMessage: "boom", ExitCode: 1},
+			actual:   nil,
+			wantPass: false,
+			wantPath: "$",
+			wantMode: comparator.ModeErrorEquivalence,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := c.CompareCaseOutput(tt.mode, tt.expected, tt.actual)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantMode, res.Mode)
+			assert.Equal(t, tt.wantPass, res.Passed)
+			if tt.wantPass {
+				assert.Empty(t, res.Mismatches)
+				return
+			}
+			require.NotEmpty(t, res.Mismatches)
+			var paths []string
+			for _, m := range res.Mismatches {
+				paths = append(paths, m.Path)
+			}
+			assert.Contains(t, paths, tt.wantPath)
+		})
+	}
+}

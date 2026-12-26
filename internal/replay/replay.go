@@ -60,16 +60,57 @@ type Engine struct {
 }
 
 // New returns a configured replay Engine.
+// When no mode is provided via WithMode, comparison mode is selected per case
+// from its shape (CLI cases use exact: stdout, stderr, exit_code; HTTP cases
+// keep http_contract).
 func New(opts ...Option) *Engine {
 	e := &Engine{
 		jobs:    runtime.NumCPU(),
-		mode:    comparator.ModeHTTPContract,
 		timeout: 30 * time.Second,
 	}
 	for _, opt := range opts {
 		opt(e)
 	}
 	return e
+}
+
+// IsCLICase reports whether c represents a CLI/subprocess invocation rather than an HTTP request.
+//
+// Classification order:
+//  1. Explicit CLI input shape: non-empty Argv without HTTP Method or Path.
+//  2. Explicit HTTP input shape: non-empty Method or Path.
+//  3. Output shape fallback: if neither input shape is present, treat as CLI unless
+//     StatusCode != 0 or Headers are present on expected or actual output.
+func IsCLICase(c *adapterkit.Case, actual *adapterkit.CaseOutput) bool {
+	if c != nil {
+		if len(c.Input.Argv) > 0 && c.Input.Method == "" && c.Input.Path == "" {
+			return true
+		}
+		if c.Input.Method != "" || c.Input.Path != "" {
+			return false
+		}
+		return !comparator.IsHTTPOutput(&c.ExpectedOutput, actual)
+	}
+	return !comparator.IsHTTPOutput(nil, actual)
+}
+
+func hasBodyPayload(expected, actual *adapterkit.CaseOutput) bool {
+	if expected != nil && expected.Body != nil {
+		return true
+	}
+	if actual != nil && actual.Body != nil {
+		return true
+	}
+	return false
+}
+
+func hasMismatchPath(mismatches []adapterkit.Mismatch, path string) bool {
+	for _, m := range mismatches {
+		if m.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // ReplayCases executes recorded test cases concurrently using errgroup with SetLimit.
@@ -169,9 +210,25 @@ func (e *Engine) executeSingleCase(ctx context.Context, comp *comparator.Compara
 		}
 	}
 
+	isCLI := IsCLICase(c, actOutput)
+
+	// Explicit mode wins when provided via WithMode; otherwise choose from case shape.
+	// Note: for CLI cases, exit_code equivalence is always enforced regardless of mode.
 	compMode := e.mode
-	if c.Kind == adapterkit.KindTrap && c.TrapType != "" {
-		compMode = comparator.ModeStructuralJSON
+	if compMode == "" {
+		if isCLI {
+			if c.Kind == adapterkit.KindTrap && c.TrapType != "" && hasBodyPayload(&c.ExpectedOutput, actOutput) {
+				compMode = comparator.ModeStructuralJSON
+			} else {
+				compMode = comparator.ModeExact
+			}
+		} else {
+			if c.Kind == adapterkit.KindTrap && c.TrapType != "" {
+				compMode = comparator.ModeStructuralJSON
+			} else {
+				compMode = comparator.ModeHTTPContract
+			}
+		}
 	}
 
 	cmpResult, err := comp.CompareCaseOutput(compMode, &c.ExpectedOutput, actOutput)
@@ -186,13 +243,34 @@ func (e *Engine) executeSingleCase(ctx context.Context, comp *comparator.Compara
 		}
 	}
 
+	mismatches := cmpResult.Mismatches
+	passed := cmpResult.Passed
+	// Defense-in-depth: even if a CLI/subprocess case carried a non-zero StatusCode
+	// (e.g., from a subprocess adapter) or used an explicit mode that skips exit_code,
+	// no mode may ignore a mismatched or non-zero exit code on a CLI case.
+	if isCLI && actOutput != nil && c.ExpectedOutput.ExitCode != actOutput.ExitCode && !hasMismatchPath(mismatches, "exit_code") {
+		mismatches = append(mismatches, adapterkit.Mismatch{
+			Path:     "exit_code",
+			Expected: c.ExpectedOutput.ExitCode,
+			Actual:   actOutput.ExitCode,
+			Message:  fmt.Sprintf("exit code mismatch: %d != %d", c.ExpectedOutput.ExitCode, actOutput.ExitCode),
+		})
+		sort.Slice(mismatches, func(i, j int) bool {
+			if mismatches[i].Path == mismatches[j].Path {
+				return mismatches[i].Message < mismatches[j].Message
+			}
+			return mismatches[i].Path < mismatches[j].Path
+		})
+		passed = false
+	}
+
 	return CaseResult{
 		CaseID:     c.CaseID,
 		UnitID:     c.UnitID,
 		Kind:       c.Kind,
-		Passed:     cmpResult.Passed,
+		Passed:     passed,
 		DurationMS: duration,
-		Mismatches: cmpResult.Mismatches,
+		Mismatches: mismatches,
 	}
 }
 

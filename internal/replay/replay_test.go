@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/comparator"
 	"github.com/mohammedrefaat/gograft/internal/replay"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 	"github.com/stretchr/testify/assert"
@@ -241,4 +242,229 @@ func TestGetFreePort(t *testing.T) {
 	require.NoError(t, err)
 	assert.Greater(t, port, 1024)
 	assert.Less(t, port, 65536)
+}
+
+func TestIsCLICase(t *testing.T) {
+	tests := []struct {
+		name   string
+		c      *adapterkit.Case
+		actual *adapterkit.CaseOutput
+		want   bool
+	}{
+		{
+			name: "argv without method/path is CLI even if status_code set",
+			c: &adapterkit.Case{
+				Input:          adapterkit.CaseInput{Argv: []string{"node", "app.js"}},
+				ExpectedOutput: adapterkit.CaseOutput{StatusCode: 200, Stdout: "ok", ExitCode: 0},
+			},
+			want: true,
+		},
+		{
+			name: "method marks HTTP case",
+			c: &adapterkit.Case{
+				Input:          adapterkit.CaseInput{Method: "GET", Path: "/health"},
+				ExpectedOutput: adapterkit.CaseOutput{StatusCode: 200, Body: `{"ok":true}`},
+			},
+			want: false,
+		},
+		{
+			name: "empty input with stdout/exit_code is CLI",
+			c: &adapterkit.Case{
+				Input:          adapterkit.CaseInput{},
+				ExpectedOutput: adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 0},
+			},
+			want: true,
+		},
+		{
+			name: "empty input with status_code is HTTP",
+			c: &adapterkit.Case{
+				Input:          adapterkit.CaseInput{},
+				ExpectedOutput: adapterkit.CaseOutput{StatusCode: 200, Body: `{"ok":true}`},
+			},
+			want: false,
+		},
+		{
+			name: "empty input and empty outputs default to CLI",
+			c: &adapterkit.Case{
+				Input:          adapterkit.CaseInput{},
+				ExpectedOutput: adapterkit.CaseOutput{},
+			},
+			actual: &adapterkit.CaseOutput{},
+			want:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, replay.IsCLICase(tt.c, tt.actual))
+		})
+	}
+}
+
+func TestReplay_CLICaseShapeAndF1Regression(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name     string
+		mode     string
+		testCase *adapterkit.Case
+		actual   *adapterkit.CaseOutput
+		wantPass bool
+		wantPath string
+	}{
+		{
+			name: "F1 reproduction: CLI port prints total=999999 instead of total=100",
+			testCase: &adapterkit.Case{
+				CaseID:         "cli-f1-stdout",
+				UnitID:         "calc",
+				Kind:           adapterkit.KindHappy,
+				Input:          adapterkit.CaseInput{Argv: []string{"calc", "sum"}},
+				ExpectedOutput: adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 0},
+			},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=999999\n", ExitCode: 0},
+			wantPass: false,
+			wantPath: "stdout",
+		},
+		{
+			name: "F1 reproduction: CLI port exits with code 7 instead of 0",
+			testCase: &adapterkit.Case{
+				CaseID:         "cli-f1-exit",
+				UnitID:         "calc",
+				Kind:           adapterkit.KindHappy,
+				Input:          adapterkit.CaseInput{Argv: []string{"calc", "sum"}},
+				ExpectedOutput: adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 0},
+			},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=100\n", ExitCode: 7},
+			wantPass: false,
+			wantPath: "exit_code",
+		},
+		{
+			name: "extra stdout where none was expected fails",
+			testCase: &adapterkit.Case{
+				CaseID:         "cli-extra-stdout",
+				UnitID:         "calc",
+				Kind:           adapterkit.KindHappy,
+				Input:          adapterkit.CaseInput{Argv: []string{"calc", "noop"}},
+				ExpectedOutput: adapterkit.CaseOutput{Stdout: "", ExitCode: 0},
+			},
+			actual:   &adapterkit.CaseOutput{Stdout: "unexpected output\n", ExitCode: 0},
+			wantPass: false,
+			wantPath: "stdout",
+		},
+		{
+			name: "extra stderr where none was expected fails",
+			testCase: &adapterkit.Case{
+				CaseID:         "cli-extra-stderr",
+				UnitID:         "calc",
+				Kind:           adapterkit.KindHappy,
+				Input:          adapterkit.CaseInput{Argv: []string{"calc", "sum"}},
+				ExpectedOutput: adapterkit.CaseOutput{Stdout: "total=100\n", Stderr: "", ExitCode: 0},
+			},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=100\n", Stderr: "warning\n", ExitCode: 0},
+			wantPass: false,
+			wantPath: "stderr",
+		},
+		{
+			name: "correct CLI port passes",
+			testCase: &adapterkit.Case{
+				CaseID:         "cli-pass",
+				UnitID:         "calc",
+				Kind:           adapterkit.KindHappy,
+				Input:          adapterkit.CaseInput{Argv: []string{"calc", "sum"}},
+				ExpectedOutput: adapterkit.CaseOutput{Stdout: "total=100\n", Stderr: "", ExitCode: 0},
+			},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=100\n", Stderr: "", ExitCode: 0},
+			wantPass: true,
+		},
+		{
+			name: "plain-text CLI trap case compares stdout and exit_code instead of JSON error",
+			testCase: &adapterkit.Case{
+				CaseID:         "cli-trap-plain",
+				UnitID:         "calc",
+				Kind:           adapterkit.KindTrap,
+				TrapType:       "numeric",
+				Input:          adapterkit.CaseInput{Argv: []string{"calc", "-0"}},
+				ExpectedOutput: adapterkit.CaseOutput{Stdout: "total=0\n", ExitCode: 0},
+			},
+			actual:   &adapterkit.CaseOutput{Stdout: "total=-0\n", ExitCode: 0},
+			wantPass: false,
+			wantPath: "stdout",
+		},
+		{
+			name: "subprocess case with non-zero status_code still fails on wrong exit code under explicit http_contract",
+			mode: comparator.ModeHTTPContract,
+			testCase: &adapterkit.Case{
+				CaseID:         "cli-ts-exit",
+				UnitID:         "calc",
+				Kind:           adapterkit.KindHappy,
+				Input:          adapterkit.CaseInput{Argv: []string{"node", "calc.js"}},
+				ExpectedOutput: adapterkit.CaseOutput{StatusCode: 200, Stdout: "total=100\n", ExitCode: 0},
+			},
+			actual:   &adapterkit.CaseOutput{StatusCode: 200, Stdout: "total=100\n", ExitCode: 7},
+			wantPass: false,
+			wantPath: "exit_code",
+		},
+		{
+			name: "CLI case with explicit structural_json mode still fails on wrong exit code",
+			mode: comparator.ModeStructuralJSON,
+			testCase: &adapterkit.Case{
+				CaseID:         "cli-json-exit",
+				UnitID:         "calc",
+				Kind:           adapterkit.KindHappy,
+				Input:          adapterkit.CaseInput{Argv: []string{"calc", "--json"}},
+				ExpectedOutput: adapterkit.CaseOutput{Stdout: `{"total":100}`, Body: map[string]any{"total": 100}, ExitCode: 0},
+			},
+			actual:   &adapterkit.CaseOutput{Stdout: `{"total":100}`, Body: map[string]any{"total": 100}, ExitCode: 7},
+			wantPass: false,
+			wantPath: "exit_code",
+		},
+		{
+			name: "HTTP case unchanged under default mode",
+			testCase: &adapterkit.Case{
+				CaseID:         "http-pass",
+				UnitID:         "api",
+				Kind:           adapterkit.KindHappy,
+				Input:          adapterkit.CaseInput{Method: "GET", Path: "/total"},
+				ExpectedOutput: adapterkit.CaseOutput{StatusCode: 200, Headers: map[string]string{"Content-Type": "application/json"}, Body: `{"a":1,"b":2}`, Stdout: `{"a":1,"b":2}`},
+			},
+			actual:   &adapterkit.CaseOutput{StatusCode: 200, Headers: map[string]string{"content-type": "application/json"}, Body: `{"b":2,"a":1}`, Stdout: `{"b":2,"a":1}`},
+			wantPass: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var opts []replay.Option
+			if tt.mode != "" {
+				opts = append(opts, replay.WithMode(tt.mode))
+			}
+			engine := replay.New(opts...)
+			driver := &mockReplayDriver{
+				responder: func(ctx context.Context, c *adapterkit.Case) (*adapterkit.CaseOutput, error) {
+					return tt.actual, nil
+				},
+			}
+
+			report, err := engine.ReplayCases(ctx, tt.testCase.UnitID, []*adapterkit.Case{tt.testCase}, driver)
+			require.NoError(t, err)
+			require.Len(t, report.Results, 1)
+
+			res := report.Results[0]
+			assert.Equal(t, tt.wantPass, res.Passed, "error=%q mismatches=%+v", res.Error, res.Mismatches)
+			assert.Empty(t, res.Error)
+			if tt.wantPass {
+				assert.Equal(t, 1, report.PassedCases)
+				assert.Equal(t, 0, report.FailedCases)
+				return
+			}
+			assert.Equal(t, 0, report.PassedCases)
+			assert.Equal(t, 1, report.FailedCases)
+			require.NotEmpty(t, res.Mismatches)
+			var paths []string
+			for _, m := range res.Mismatches {
+				paths = append(paths, m.Path)
+			}
+			assert.Contains(t, paths, tt.wantPath)
+		})
+	}
 }
