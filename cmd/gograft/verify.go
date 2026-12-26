@@ -6,13 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/replay"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
@@ -138,15 +138,23 @@ func runVerify(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 		return fmt.Errorf("replay execution error: %w", err)
 	}
 
-	// Persist replay report
-	if reportJSON, err := report.ToJSON(); err == nil {
-		reportFile := filepath.Join(store.ReportsDir(), fmt.Sprintf("rep-%s-replay.json", unitID))
-		_ = os.WriteFile(reportFile, reportJSON, 0644)
+	// Persist redacted replay report (fail closed on redaction error)
+	reportJSON, err := report.ToJSON()
+	if err != nil {
+		return fmt.Errorf("failed to serialize replay report: %w", err)
+	}
+	reportFile := filepath.Join(store.ReportsDir(), fmt.Sprintf("rep-%s-replay.json", unitID))
+	if err := redactor.WriteRedactedJSONFile(reportFile, reportJSON, 0644); err != nil {
+		return fmt.Errorf("failed to write redacted replay report: %w", err)
 	}
 
 	// Refuse if any mismatches occurred
 	if report.FailedCases > 0 {
-		return fmt.Errorf("verification refused: %d/%d cases mismatched\n%s", report.FailedCases, report.TotalCases, report.ToMarkdown())
+		redactedMD, err := redactor.RedactString(report.ToMarkdown())
+		if err != nil {
+			return fmt.Errorf("verification refused: %d/%d cases mismatched (redaction failed: %w)", report.FailedCases, report.TotalCases, err)
+		}
+		return fmt.Errorf("verification refused: %d/%d cases mismatched\n%s", report.FailedCases, report.TotalCases, redactedMD)
 	}
 
 	// 4. Resolve Git commit SHA for evidence binding

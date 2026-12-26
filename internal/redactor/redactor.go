@@ -168,11 +168,24 @@ func (r *Redactor) RedactValue(val any, path string) (any, []string, error) {
 
 	switch v := val.(type) {
 	case map[string]any:
+		secretSibling := false
+		if pathStr, ok := v["path"].(string); ok && IsSecretFieldPath(pathStr) {
+			if _, hasExp := v["expected"]; hasExp {
+				secretSibling = true
+			} else if _, hasAct := v["actual"]; hasAct {
+				secretSibling = true
+			}
+		}
 		result := make(map[string]any, len(v))
 		for k, item := range v {
 			fieldPath := k
 			if path != "" {
 				fieldPath = path + "." + k
+			}
+
+			if secretSibling && (k == "expected" || k == "actual") {
+				result[k] = redactSecretScalar(item)
+				continue
 			}
 
 			if IsSignatureOrMACField(k) {

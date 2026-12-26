@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/mohammedrefaat/gograft/internal/app/gate"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 )
 
 func runGate(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
@@ -102,22 +103,32 @@ Exit Codes:
 		return exitErrorf(ExitCodeInternal, "gate error: %w", err)
 	}
 
-	var buf bytes.Buffer
 	if *jsonOutput {
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return exitErrorf(ExitCodeInternal, "failed to serialize json output: %w", err)
 		}
-		buf.Write(data)
-		buf.WriteString("\n")
+		redacted, err := redactor.RedactJSONBytes(data, "  ")
+		if err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact gate json output: %w", err)
+		}
+		if _, err := stdout.Write(append(redacted, '\n')); err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to write gate json output: %w", err)
+		}
 	} else {
+		var buf bytes.Buffer
 		formatGateOutput(&buf, out)
+		if err := redactor.WriteRedactedString(stdout, buf.String()); err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact gate output: %w", err)
+		}
 	}
 
-	_, _ = io.Copy(stdout, &buf)
-
 	if !out.Passed {
-		return exitErrorf(ExitCodeFail, "%s", out.Summary)
+		redactedSummary, err := redactor.RedactString(out.Summary)
+		if err != nil {
+			return exitErrorf(ExitCodeFail, "quality gate failed (redaction failed: %v)", err)
+		}
+		return exitErrorf(ExitCodeFail, "%s", redactedSummary)
 	}
 
 	return nil
