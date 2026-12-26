@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-26
+
+### Security
+- **F1 — Case-Shape Comparison Defaults, CLI Exit-Code Enforcement & Evidence Invalidation (`internal/replay/`, `internal/comparator/`, `internal/state/`, `internal/lift/`, `pkg/adapterkit/`, `schemas/v2/evidence.schema.json`)**:
+  - Default comparison mode is now selected from case shape instead of hardcoded to `http_contract`: HTTP cases (non-empty `Input.Method` or non-zero `ExpectedOutput.StatusCode`) keep `http_contract`, while CLI/subprocess cases compare `stdout`, exact `stderr` (`expected.Stderr == actual.Stderr`; declare volatile `stderr` normalizers explicitly in `.gograft/rules.json`), and `exit_code`.
+  - Hard invariant: no `--mode` override may ignore a mismatched or unexpected non-zero `exit_code` on a CLI case.
+  - Bumped evidence `profile_version` from `"1.1.0"` to `"1.2.0"` (decoupled from product tag `v0.2.2` per amended ADR-009; `schemas/v1/` remains frozen). Both `replay` and `full` profiles now require `schema_version: "v2"`, `profile_version: "1.2.0"`, and non-empty `profile_checks` in `ValidateEvidenceForUnit` and `isEvidenceValidForProfile`.
+  - **Re-verification required:** All CLI units already at `Verified`, `Shadow`, `Approved`, or `Cutover` under pre-`"1.2.0"` evidence MUST re-run `gograft gate` (or `gograft verify`) before `promote` or `lift`. Any pre-fix unit with `metadata.kind = "hotpath"` produced by `gograft go` must be treated as unverified, reset, and re-verified.
+- **F3 — Fail-Closed Report & Terminal Output Redaction (`internal/redactor/writer.go`, `cmd/gograft/`)**:
+  - Added a shared fail-closed redacting writer in `internal/redactor/` (atomic temp → `fsync` → rename; aborts without writing on redaction error) while keeping comparisons on raw unredacted values in memory.
+  - Wired fail-closed redaction across `replay`, `verify`, `gate`, `fuzz`, `diff`, `bench`, `profile`, `report`, `comparator.SaveMismatchCase`, and `scorecard.SaveScorecard`, plus mismatch-path sibling redaction so secrets emitted by failing targets do not leak to `.gograft/reports/` or terminal/CI output.
+  - `gograft init` now adds `.gograft/reports/` to `.gitignore` alongside `.gograft/local/`.
+
+### Fixed
+- **F2 — Fail-Closed `gograft go` & MCP `hotpath` (`internal/app/hotpath/`, `cmd/gograft/go.go`, `internal/mcp/tools.go`)**: Require an existing unit and non-empty recorded cases (no invented cases), return `not supported` (`ErrNotSupported`) for unimplemented pipeline steps naming the real CLI command to run (`gograft replay`, `gograft fuzz`, `gograft bench`, `gograft gate`, `gograft shadow`), and persist unit lifecycle state changes exclusively via `store.Transition` (no direct `SaveUnit` bypasses).
+- **F4 — `fuzz` Requires `--target`, Counts Errors & Disables `--promote-findings` (`cmd/gograft/fuzz.go`, `internal/app/fuzz/`, `internal/mcp/tools.go`)**: `gograft fuzz` now requires `--target`, counts target execution errors as failures, fails closed on `0/0` comparisons, and disables `--promote-findings` until P1.3 (differential fuzzing against the original is not yet implemented). MCP `fuzz_bench` now forwards `target` and propagates errors/failures.
+- **F5 — `bench` Requires `--target` & Reports Measured Go Metrics Only (`cmd/gograft/bench.go`, `internal/app/bench/`, `schemas/v2/bench.report.schema.json`)**: `gograft bench` now requires `--target` and reports measured Go benchmark numbers only; removed invented original timing (`Go latency × 2.5`) and speedup ratio.
+- **F6 — `profile` Fails Closed (`internal/app/profile/`)**: Returns `not supported` for Go, TypeScript/JavaScript, and Python until real profiling runners with target entry commands are implemented; removed hardcoded/fallback candidates and percentages.
+- **F7 — `diff` & Gate Replay Port Fail Closed on Zero Cases (`cmd/gograft/diff.go`, `internal/app/diff/`, `internal/app/gate/port.go`)**: Both `gograft diff` and the gate replay check (`DefaultGatePort`) now fail closed on `0/0` cases instead of returning pass.
+- **Evidence Profile Version Wiring (`internal/app/gate/usecase.go`, `internal/mcp/tools.go`)**: Updated gate use case and MCP `run_gate` to emit `adapterkit.CurrentProfileVersion` (`"1.2.0"`).
+
 ## [0.2.1] - 2026-12-21
 
 ### Changed

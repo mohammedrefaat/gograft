@@ -58,7 +58,7 @@
 
 1. **Dependency Wave Planning:** Analyzes Go, Python, TypeScript, JavaScript, and Ruby codebases into topological migration waves (`analyze`, `status`).
 2. **Sandboxed Recording & Redaction:** Captures real inputs, outputs, and side-effects with dual-run volatility detection and in-memory secret redaction (`record`).
-3. **Deterministic Replay & Differential Testing:** Concurrently replays cases sorted by `case_id`, plus differential fuzzing and benchmarking (`replay`, `diff`, `fuzz`, `bench`).
+3. **Deterministic Replay & Verification:** Concurrently replays cases sorted by `case_id` (`replay`, `diff` — CLI defaults compare `stdout`, exact `stderr`, and `exit_code`; HTTP keeps `http_contract`), plus target-side fuzzing (`fuzz --target`, `--promote-findings` disabled until P1.3) and Go-only benchmarks (`bench --target`).
 4. **Commit-Tied Quality Gates:** Runs `build`, `format`, `vet`, `staticcheck`, `race`, `govulncheck`, `replay`, `error_paths`, and `api_compat` (`gate`), writing v2 evidence tied to a commit SHA.
 5. **Strangler Front Door, Hot-Path Sidecars & MCP:** Incremental traffic routing with shadow mode and `KILL_SWITCH=1`, Go stdio JSON-RPC sidecars for Python/Node/Ruby, and 15 scoped MCP tools (`mcp`, including read-only `audit_code`) with human-only cutover controls.
 
@@ -193,7 +193,7 @@ Reproducible local benchmarks from `demo/real-world/` ([full case studies](docs/
 
 | Tool | Primary Focus | Cross-Language | Behavioral Parity & Replay | Strangler Cutover & Gates |
 | :--- | :--- | :---: | :---: | :---: |
-| **gograft** | **Migration workflow orchestration & parity verification** | ✅ (Go, Python, TS, JS → Go) | ✅ Sandboxed record, replay, fuzz, shadow | ✅ 10-state lifecycle, quality gates, human cutover |
+| **gograft** | **Migration workflow orchestration & parity verification** | ✅ (Go, Python, TS, JS, Ruby → Go) | ✅ Sandboxed record, replay, target fuzz, shadow | ✅ 10-state lifecycle, quality gates, human cutover |
 | **OpenRewrite** | Automated AST/recipe refactoring (Java, etc.) | ❌ (same-ecosystem recipes) | ❌ Relies on existing test suite | ❌ |
 | **Grit (GritQL)** | Declarative structural code search & rewrite | ⚠️ Per-language patterns | ❌ | ❌ |
 | **ast-grep** | Fast AST-based code search & rewrite | ⚠️ Per-language rules | ❌ | ❌ |
@@ -206,7 +206,8 @@ Reproducible local benchmarks from `demo/real-world/` ([full case studies](docs/
 - **Linux Namespaces (Tier 1 — Strongest):** On Linux, `internal/sandbox` uses kernel namespaces (`unshare`/cgroups) for network, mount, PID, and IPC isolation.
 - **macOS & Windows (Tier 2 — Best-Effort):** On macOS and Windows, isolation is best-effort process-level (env allowlisting, temp directories, timeouts, loopback guards)—hardware/kernel network isolation is **not** guaranteed. Use Linux or containerized CI runners for strict isolation.
 - **Network Disabled by Default:** Sandboxed execution and sidecar builds disable networking by default (`--allow-network` to opt in).
-- **Redaction Limits:** Fail-closed in-memory redaction strips known secret formats before disk writes, but **does not guarantee zero leakage** of every possible custom or unstructured sensitive value.
+- **Redaction Limits:** Fail-closed in-memory redaction strips known secret formats before disk writes to `.gograft/cases/`, `.gograft/reports/` (gitignored by `gograft init`), mismatch artifacts, and terminal mismatch output, but **does not guarantee zero leakage** of every possible custom or unstructured sensitive value.
+- **Fail-Closed Verification (`v0.2.2`):** Commands that cannot yet execute or measure real behavior (`profile`, unimplemented `gograft go` / MCP `hotpath` steps, `fuzz --promote-findings`, original-vs-Go `bench` speedups) fail closed rather than emitting placeholder data. Evidence requires `profile_version: "1.2.0"` for both `replay` and `full`.
 
 See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting.
 
