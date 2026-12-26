@@ -1,24 +1,19 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"io"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
 	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/replay"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
-
-var validCommitSHARegex = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 
 func runVerify(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
@@ -113,13 +108,25 @@ func runVerify(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 		return fmt.Errorf("target ported implementation must be specified with --target")
 	}
 
+	// 3. Require a valid git HEAD commit and clean working tree before replay
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	commitSHA, err := gitutil.ResolveCommitSHA(ctx, absPath)
+	if err != nil {
+		return fmt.Errorf("verification refused: %w", err)
+	}
+	if err := gitutil.RequireCleanTree(ctx, absPath); err != nil {
+		return fmt.Errorf("verification refused: %w", err)
+	}
+
 	driver, err := buildTargetReplayDriver(target)
 	if err != nil {
 		return fmt.Errorf("failed to build replay driver for %s: %w", target, err)
 	}
 	defer driver.Close()
 
-	// 3. Execute replay
+	// 4. Execute replay
 	rules, _ := store.GetRules()
 	engineOpts := []replay.Option{
 		replay.WithJobs(global.Jobs),
@@ -130,8 +137,6 @@ func runVerify(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 	}
 
 	engine := replay.New(engineOpts...)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
 
 	report, err := engine.ReplayCases(ctx, unitID, cases, driver)
 	if err != nil {
@@ -157,8 +162,17 @@ func runVerify(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 		return fmt.Errorf("verification refused: %d/%d cases mismatched\n%s", report.FailedCases, report.TotalCases, redactedMD)
 	}
 
-	// 4. Resolve Git commit SHA for evidence binding
-	commitSHA := resolveCommitSHA(ctx, absPath)
+	// 5. Re-verify git HEAD commit SHA and clean working tree before binding evidence
+	afterSHA, err := gitutil.ResolveCommitSHA(ctx, absPath)
+	if err != nil {
+		return fmt.Errorf("verification refused: %w", err)
+	}
+	if afterSHA != commitSHA {
+		return fmt.Errorf("verification refused: HEAD changed during verification (%s -> %s)", commitSHA, afterSHA)
+	}
+	if err := gitutil.RequireCleanTree(ctx, absPath); err != nil {
+		return fmt.Errorf("verification refused: %w", err)
+	}
 
 	// 5. Construct Evidence
 	nowStr := time.Now().UTC().Format(time.RFC3339)
@@ -217,19 +231,4 @@ func runVerify(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 	fmt.Fprintf(stdout, "Commit SHA: %s | Evidence ID: %s\n", commitSHA, ev.EvidenceID)
 	fmt.Fprintf(stdout, "State advanced: %s -> %s\n", unit.State, verifiedUnit.State)
 	return nil
-}
-
-func resolveCommitSHA(ctx context.Context, dir string) string {
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
-	cmd.Dir = dir
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err == nil {
-		sha := strings.TrimSpace(out.String())
-		if validCommitSHARegex.MatchString(sha) {
-			return sha
-		}
-	}
-	// Fallback to valid 40-character zero SHA if not in a git repository
-	return "0000000000000000000000000000000000000000"
 }

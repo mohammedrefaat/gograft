@@ -11,9 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -34,6 +32,7 @@ import (
 	"github.com/mohammedrefaat/gograft/internal/audit/rules"
 	"github.com/mohammedrefaat/gograft/internal/bridge"
 	"github.com/mohammedrefaat/gograft/internal/gate"
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
 	"github.com/mohammedrefaat/gograft/internal/recorder"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
@@ -876,11 +875,11 @@ func (s *Server) handleRunGate(ctx context.Context, args json.RawMessage) (*Tool
 		checks = append(checks, gate.CheckReplay, gate.CheckErrorPaths, gate.CheckAPICompat)
 	}
 
-	commitSHA, err := resolveCommitSHA(ctx, dir)
+	commitSHA, err := gitutil.ResolveCommitSHA(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := requireCleanTree(ctx, dir); err != nil {
+	if err := gitutil.RequireCleanTree(ctx, dir); err != nil {
 		return nil, err
 	}
 	runner := gate.New(gate.Config{
@@ -895,14 +894,14 @@ func (s *Server) handleRunGate(ctx context.Context, args json.RawMessage) (*Tool
 		return nil, fmt.Errorf("gate execution error: %w", err)
 	}
 
-	afterSHA, err := resolveCommitSHA(ctx, dir)
+	afterSHA, err := gitutil.ResolveCommitSHA(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
 	if afterSHA != commitSHA {
 		return nil, fmt.Errorf("HEAD changed during gate run")
 	}
-	if err := requireCleanTree(ctx, dir); err != nil {
+	if err := gitutil.RequireCleanTree(ctx, dir); err != nil {
 		return nil, err
 	}
 
@@ -998,11 +997,11 @@ func (s *Server) handleMarkVerified(ctx context.Context, args json.RawMessage) (
 	targetSHA := input.CommitSHA
 	if targetSHA == "" {
 		var err error
-		targetSHA, err = resolveCommitSHA(ctx, dir)
+		targetSHA, err = gitutil.ResolveCommitSHA(ctx, dir)
 		if err != nil {
 			return nil, err
 		}
-		if err := requireCleanTree(ctx, dir); err != nil {
+		if err := gitutil.RequireCleanTree(ctx, dir); err != nil {
 			return nil, err
 		}
 	}
@@ -1137,35 +1136,6 @@ func (s *Server) handleHandoff(ctx context.Context, args json.RawMessage) (*Tool
 func sanitizeUnitID(unitID string) string {
 	r := strings.NewReplacer("/", "-", "\\", "-", ":", "-")
 	return r.Replace(unitID)
-}
-
-func resolveCommitSHA(ctx context.Context, dir string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD^{commit}")
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("resolve HEAD: %w", err)
-	}
-	sha := strings.TrimSpace(string(out))
-	if !regexp.MustCompile(`^[0-9a-fA-F]{40}$`).MatchString(sha) {
-		return "", fmt.Errorf("invalid commit SHA %q", sha)
-	}
-	return sha, nil
-}
-
-// Evidence tests committed source. Migration bookkeeping is excluded because
-// recording evidence and transitioning units necessarily updates that directory.
-func requireCleanTree(ctx context.Context, dir string) error {
-	cmd := exec.CommandContext(ctx, "git", "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).gograft")
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("check working tree: %w", err)
-	}
-	if len(bytes.TrimSpace(out)) != 0 {
-		return fmt.Errorf("working tree must be clean before saving or accepting gate evidence; commit source changes first")
-	}
-	return nil
 }
 
 func validatedProfile(unit *adapterkit.Unit, requested string) (adapterkit.EvidenceProfile, error) {

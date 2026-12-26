@@ -183,6 +183,7 @@ func main() {
 	_ = os.Unsetenv("GOGRAFT_UNIT_CALC")
 
 	// 8. Execute 'gograft verify': stores commit-tied evidence and advances to Verified
+	initTestGitRepo(t, tempDir)
 	stdout.Reset()
 	stderr.Reset()
 	err = runCLI([]string{
@@ -416,6 +417,7 @@ func TestE2E_M2_HTTPStranglerLifecycle(t *testing.T) {
 	_ = os.Unsetenv("GOGRAFT_UNIT_USERS")
 
 	// 8. Execute 'gograft verify': advances to Verified
+	initTestGitRepo(t, tempDir)
 	stdout.Reset()
 	stderr.Reset()
 	err = runCLI([]string{

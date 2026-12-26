@@ -110,6 +110,7 @@ func TestCLI_ReplayVerifyGate_RedactSecretsInReportsAndOutput(t *testing.T) {
 		data, err := json.Marshal(c)
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(store.CasesDir(), "billing.jsonl"), append(data, '\n'), 0o644))
+		initTestGitRepo(t, dir)
 		return dir
 	}
 

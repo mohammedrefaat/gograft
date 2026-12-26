@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"io"
 	"net/http"
@@ -60,7 +61,7 @@ func TestProfilesCannotBeReplaced(t *testing.T) {
 func TestEvidenceRequiresCommitAndCleanTree(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
-	_, err := resolveCommitSHA(ctx, dir)
+	_, err := gitutil.ResolveCommitSHA(ctx, dir)
 	require.Error(t, err)
 	for _, args := range [][]string{{"init"}, {"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "fixture"}} {
 		cmd := exec.Command("git", args...)
@@ -68,11 +69,11 @@ func TestEvidenceRequiresCommitAndCleanTree(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 	}
-	_, err = resolveCommitSHA(ctx, dir)
+	_, err = gitutil.ResolveCommitSHA(ctx, dir)
 	require.NoError(t, err)
-	require.NoError(t, requireCleanTree(ctx, dir))
+	require.NoError(t, gitutil.RequireCleanTree(ctx, dir))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "source.go"), []byte("package test"), 0600))
-	require.Error(t, requireCleanTree(ctx, dir))
+	require.Error(t, gitutil.RequireCleanTree(ctx, dir))
 }
 func TestHandoffConfinedAndAtomic(t *testing.T) {
 	root := t.TempDir()
@@ -113,7 +114,7 @@ func TestMarkVerifiedRejectsPostEvidenceEdits(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 	}
-	sha, err := resolveCommitSHA(context.Background(), dir)
+	sha, err := gitutil.ResolveCommitSHA(context.Background(), dir)
 	require.NoError(t, err)
 	require.NoError(t, store.SaveEvidence(&adapterkit.Evidence{SchemaVersion: adapterkit.SchemaVersionV2, EvidenceID: "evidence", UnitID: "unit", CommitSHA: sha, Profile: adapterkit.ProfileReplay, ProfileVersion: adapterkit.CurrentProfileVersion, ProfileChecks: []string{"replay"}, VerifiedAt: time.Now().UTC().Format(time.RFC3339), VerifiedBy: "agent", Checks: []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusPass}}}))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "edited.go"), []byte("package edited"), 0600))
