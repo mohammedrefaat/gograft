@@ -4,8 +4,13 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 )
+
+// ErrPromoteFindingsDisabled is returned while differential fuzzing against the original
+// is not yet implemented (P1.3), since promoted cases would hold wrong expected output.
+var ErrPromoteFindingsDisabled = fmt.Errorf("--promote-findings is disabled until differential fuzzing against the original is implemented (P1.3); promoted cases would contain wrong expected output")
 
 // UseCase coordinates differential fuzzing execution, divergence logging, and case promotion.
 type UseCase struct {
@@ -24,6 +29,12 @@ func New(port FuzzPort) *UseCase {
 func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	if in.UnitID == "" {
 		return nil, fmt.Errorf("unit ID is required")
+	}
+	if in.PromoteFindings {
+		return nil, ErrPromoteFindingsDisabled
+	}
+	if strings.TrimSpace(in.Target) == "" {
+		return nil, fmt.Errorf("target is required for fuzzing (use --target)")
 	}
 
 	dir := in.Dir
@@ -95,12 +106,24 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		divergences = []DivergenceRecord{}
 	}
 
-	passed := result.DivergencesCount == 0
+	passed := result.Comparisons > 0 && result.ErrorCount == 0 && result.DivergencesCount == 0
 
-	summary := fmt.Sprintf("PASS: differential fuzzing completed with 0 divergences across %d runs", result.TotalRuns)
-	if result.DivergencesCount > 0 {
-		summary = fmt.Sprintf("FAIL: detected %d divergence(s) across %d runs (%d promoted to corpus)",
+	var summary string
+	switch {
+	case result.ErrorCount > 0 && result.Comparisons == 0:
+		summary = fmt.Sprintf("FAIL: 0 comparisons completed; %d execution/comparison error(s) across %d run(s)",
+			result.ErrorCount, result.TotalRuns)
+	case result.Comparisons == 0:
+		summary = fmt.Sprintf("FAIL: 0/0 comparisons completed across %d run(s)", result.TotalRuns)
+	case result.ErrorCount > 0:
+		summary = fmt.Sprintf("FAIL: %d execution/comparison error(s) and %d divergence(s) across %d run(s) (%d compared)",
+			result.ErrorCount, result.DivergencesCount, result.TotalRuns, result.Comparisons)
+	case result.DivergencesCount > 0:
+		summary = fmt.Sprintf("FAIL: detected %d divergence(s) across %d run(s) (%d promoted to corpus)",
 			result.DivergencesCount, result.TotalRuns, promotedCount)
+	default:
+		summary = fmt.Sprintf("PASS: differential fuzzing completed with 0 divergences across %d comparisons (%d runs)",
+			result.Comparisons, result.TotalRuns)
 	}
 
 	output := &Output{
@@ -117,8 +140,10 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		Summary:          summary,
 	}
 
-	// Persist fuzz report
-	_ = uc.port.SaveReport(ctx, absDir, in.UnitID, output)
+	// Persist redacted fuzz report; fail closed if redaction or write fails.
+	if err := uc.port.SaveReport(ctx, absDir, in.UnitID, output); err != nil {
+		return nil, fmt.Errorf("failed to save fuzz report: %w", err)
+	}
 
 	return output, nil
 }

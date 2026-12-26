@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +30,8 @@ func TestCLI_FuzzHelp(t *testing.T) {
 	assert.Contains(t, out, "--seed")
 	assert.Contains(t, out, "--max-input-bytes")
 	assert.Contains(t, out, "--promote-findings")
+	assert.Contains(t, out, "P1.3")
+	assert.Contains(t, out, "--target <url|bin>     Target executable or service base URL (required)")
 	assert.Contains(t, out, "--dir, -d")
 	assert.Contains(t, out, "--json")
 	assert.Contains(t, out, "Exit Codes:")
@@ -38,20 +39,64 @@ func TestCLI_FuzzHelp(t *testing.T) {
 }
 
 func TestCLI_FuzzValidationErrors(t *testing.T) {
-	t.Run("missing_unit", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		err := runCLI([]string{"fuzz"}, &stdout, &stderr)
-		require.Error(t, err)
-		assert.Equal(t, ExitCodeUsage, GetExitCode(err))
-		assert.Contains(t, err.Error(), "flag --unit (-u) is required")
-	})
+	tempDir := t.TempDir()
+	nonExec := filepath.Join(tempDir, "not-exec.txt")
+	require.NoError(t, os.WriteFile(nonExec, []byte("hello"), 0644))
 
-	t.Run("invalid_flag", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		err := runCLI([]string{"fuzz", "--unit=pkg/test", "--invalid-flag"}, &stdout, &stderr)
-		require.Error(t, err)
-		assert.Equal(t, ExitCodeUsage, GetExitCode(err))
-	})
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+		wantErr  string
+	}{
+		{
+			name:     "missing_unit",
+			args:     []string{"fuzz"},
+			wantCode: ExitCodeUsage,
+			wantErr:  "flag --unit (-u) is required",
+		},
+		{
+			name:     "missing_target",
+			args:     []string{"fuzz", "--unit=pkg/test", "--dir=" + tempDir},
+			wantCode: ExitCodeUsage,
+			wantErr:  "flag --target is required",
+		},
+		{
+			name:     "promote_findings_disabled",
+			args:     []string{"fuzz", "--unit=pkg/test", "--target=http://127.0.0.1:1", "--promote-findings", "--dir=" + tempDir},
+			wantCode: ExitCodeUsage,
+			wantErr:  "P1.3",
+		},
+		{
+			name:     "nonexistent_target",
+			args:     []string{"fuzz", "--unit=pkg/test", "--target=" + filepath.Join(tempDir, "missing-bin"), "--dir=" + tempDir},
+			wantCode: ExitCodeInternal,
+			wantErr:  "does not exist",
+		},
+		{
+			name:     "non_executable_target",
+			args:     []string{"fuzz", "--unit=pkg/test", "--target=" + nonExec, "--dir=" + tempDir},
+			wantCode: ExitCodeInternal,
+			wantErr:  "not executable",
+		},
+		{
+			name:     "invalid_flag",
+			args:     []string{"fuzz", "--unit=pkg/test", "--invalid-flag"},
+			wantCode: ExitCodeUsage,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			err := runCLI(tc.args, &stdout, &stderr)
+			require.Error(t, err)
+			assert.Equal(t, tc.wantCode, GetExitCode(err))
+			if tc.wantErr != "" {
+				assert.Contains(t, err.Error(), tc.wantErr)
+			}
+		})
+	}
 }
 
 func TestCLI_FuzzDogfoodService(t *testing.T) {
@@ -86,12 +131,22 @@ func TestCLI_FuzzDogfoodService(t *testing.T) {
 	caseFile := filepath.Join(casesDir, "currency.jsonl")
 	require.NoError(t, os.WriteFile(caseFile, append(seedData, '\n'), 0644))
 
-	// Run fuzz command without target (pure mutation / zero divergence baseline)
+	matchingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"result": 108.7,
+		})
+	}))
+	defer matchingServer.Close()
+
+	// Run fuzz command against matching target (table output)
 	t.Run("table_output", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		err := runCLI([]string{
 			"fuzz",
 			"--unit=pkg/currency",
+			"--target=" + matchingServer.URL,
 			"--runs=10",
 			"--dir=" + tempDir,
 		}, &stdout, &stderr)
@@ -110,6 +165,7 @@ func TestCLI_FuzzDogfoodService(t *testing.T) {
 		err := runCLI([]string{
 			"fuzz",
 			"--unit=pkg/currency",
+			"--target=" + matchingServer.URL,
 			"--runs=15",
 			"--dir=" + tempDir,
 			"--json",
@@ -133,56 +189,50 @@ func TestCLI_FuzzDogfoodService(t *testing.T) {
 	})
 }
 
-func TestCLI_FuzzPythonService(t *testing.T) {
+func TestCLI_FuzzAllRunsErrorFails(t *testing.T) {
 	tempDir := t.TempDir()
-
-	casesDir := filepath.Join(tempDir, ".gograft", "cases", "core")
+	casesDir := filepath.Join(tempDir, ".gograft", "cases")
 	require.NoError(t, os.MkdirAll(casesDir, 0755))
 
-	pyCase := adapterkit.Case{
-		SchemaVersion:  adapterkit.SchemaVersionV1Alpha1,
-		CaseID:         "py-validator-001",
-		UnitID:         "core/validator",
-		Kind:           adapterkit.KindHappy,
-		SourceRevision: "v0.2.0",
-		Runtime:        "python3.10",
-		CapturedAt:     time.Now().UTC().Format(time.RFC3339),
-		Input: adapterkit.CaseInput{
-			Body: `{"email": "user@example.com", "age": 25}`,
-		},
+	seedCase := adapterkit.Case{
+		SchemaVersion: adapterkit.SchemaVersionV1Alpha1,
+		CaseID:        "err-seed-001",
+		UnitID:        "unit-err",
+		Kind:          adapterkit.KindHappy,
+		Input:         adapterkit.CaseInput{Method: "GET", Path: "/ping"},
 		ExpectedOutput: adapterkit.CaseOutput{
-			ExitCode: 0,
-			Stdout:   `{"valid": true}`,
+			StatusCode: http.StatusOK,
 		},
 	}
-	pyData, err := json.Marshal(pyCase)
+	seedData, err := json.Marshal(seedCase)
 	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(casesDir, "unit-err.jsonl"), append(seedData, '\n'), 0644))
 
-	caseFile := filepath.Join(casesDir, "validator.jsonl")
-	require.NoError(t, os.WriteFile(caseFile, append(pyData, '\n'), 0644))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := srv.URL
+	srv.Close()
 
 	var stdout, stderr bytes.Buffer
 	err = runCLI([]string{
 		"fuzz",
-		"--unit=core/validator",
-		"--runs=20",
+		"--unit=unit-err",
+		"--target=" + closedURL,
+		"--runs=3",
 		"--dir=" + tempDir,
 		"--json",
 	}, &stdout, &stderr)
-	require.NoError(t, err)
-
-	jsonData := stdout.Bytes()
-	err = schemas.ValidateV2("fuzz.report.schema.json", jsonData)
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.Equal(t, ExitCodeFail, GetExitCode(err))
 
 	var report map[string]any
-	require.NoError(t, json.Unmarshal(jsonData, &report))
-	assert.Equal(t, "core/validator", report["unit_id"])
-	assert.Equal(t, float64(20), report["total_runs"])
-	assert.Equal(t, true, report["passed"])
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
+	assert.Equal(t, false, report["passed"])
+	assert.Equal(t, float64(3), report["total_runs"])
+	assert.Equal(t, float64(3), report["divergences_count"])
 }
 
-func TestCLI_FuzzDivergenceAndPromotion(t *testing.T) {
+func TestCLI_FuzzDivergenceAndRedaction(t *testing.T) {
+	const fakeAWSKey = "AKIAIOSFODNN7EXAMPLE"
 	tempDir := t.TempDir()
 
 	casesDir := filepath.Join(tempDir, ".gograft", "cases")
@@ -213,12 +263,12 @@ func TestCLI_FuzzDivergenceAndPromotion(t *testing.T) {
 	caseFile := filepath.Join(casesDir, "unit-diverge.jsonl")
 	require.NoError(t, os.WriteFile(caseFile, append(seedData, '\n'), 0644))
 
-	// Mock server that deliberately produces diverging responses
+	// Mock server that produces diverging responses containing a fake AWS key.
 	divergentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "divergent-modern-output",
+			"status": "divergent-modern-output-" + fakeAWSKey,
 		})
 	}))
 	defer divergentServer.Close()
@@ -229,7 +279,6 @@ func TestCLI_FuzzDivergenceAndPromotion(t *testing.T) {
 		"--unit=unit-diverge",
 		"--target=" + divergentServer.URL,
 		"--runs=5",
-		"--promote-findings",
 		"--dir=" + tempDir,
 		"--json",
 	}, &stdout, &stderr)
@@ -241,22 +290,17 @@ func TestCLI_FuzzDivergenceAndPromotion(t *testing.T) {
 	jsonData := stdout.Bytes()
 	err = schemas.ValidateV2("fuzz.report.schema.json", jsonData)
 	require.NoError(t, err)
+	assert.NotContains(t, string(jsonData), fakeAWSKey, "fake AWS key must not appear in stdout")
 
 	var report map[string]any
 	require.NoError(t, json.Unmarshal(jsonData, &report))
 	assert.Equal(t, "unit-diverge", report["unit_id"])
 	assert.Equal(t, false, report["passed"])
 	assert.Greater(t, report["divergences_count"], float64(0))
-	assert.Greater(t, report["promoted_count"], float64(0))
+	assert.Equal(t, float64(0), report["promoted_count"])
 
-	// Confirm promoted findings were appended to .gograft/cases/unit-diverge.jsonl with kind "fuzz"
-	content, err := os.ReadFile(caseFile)
+	reportFile := filepath.Join(tempDir, ".gograft", "reports", "fuzz_unit-diverge.json")
+	saved, err := os.ReadFile(reportFile)
 	require.NoError(t, err)
-	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
-	assert.Greater(t, len(lines), 1, "divergent cases should be promoted to corpus")
-
-	var lastCase adapterkit.Case
-	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &lastCase))
-	assert.Equal(t, adapterkit.KindFuzz, lastCase.Kind, "promoted cases must have Kind 'fuzz'")
-	assert.Contains(t, lastCase.CaseID, "fuzz-unit-diverge")
+	assert.NotContains(t, string(saved), fakeAWSKey, "fake AWS key must not appear in fuzz report")
 }

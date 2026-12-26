@@ -205,3 +205,84 @@ func TestDiff_ReplayError(t *testing.T) {
 	})
 	assert.ErrorContains(t, err, "replay execution failed")
 }
+
+func TestDiff_ZeroCasesAndMismatchGuards(t *testing.T) {
+	tests := []struct {
+		name           string
+		port           *fakeReplayComparatorPort
+		wantTotalCases int
+		wantPassed     bool
+		wantSummarySub string
+	}{
+		{
+			name: "zero_cases_loaded",
+			port: &fakeReplayComparatorPort{
+				loadCasesFunc: func(ctx context.Context, dir, unitID string) ([]*adapterkit.Case, error) {
+					return []*adapterkit.Case{}, nil
+				},
+				replayCasesFunc: func(ctx context.Context, unitID string, cases []*adapterkit.Case, target string, mode string, jobs int, rules *adapterkit.Rules) (*replay.ReplayReport, error) {
+					t.Fatal("ReplayCases should not be called when zero cases are loaded")
+					return nil, nil
+				},
+			},
+			wantTotalCases: 0,
+			wantPassed:     false,
+			wantSummarySub: "0/0",
+		},
+		{
+			name: "zero_cases_in_replay_report",
+			port: &fakeReplayComparatorPort{
+				replayCasesFunc: func(ctx context.Context, unitID string, cases []*adapterkit.Case, target string, mode string, jobs int, rules *adapterkit.Rules) (*replay.ReplayReport, error) {
+					return &replay.ReplayReport{
+						UnitID:      unitID,
+						TotalCases:  0,
+						PassedCases: 0,
+						FailedCases: 0,
+						Results:     []replay.CaseResult{},
+					}, nil
+				},
+			},
+			wantTotalCases: 0,
+			wantPassed:     false,
+			wantSummarySub: "0/0",
+		},
+		{
+			name: "mismatch_in_results_even_when_failed_count_zero",
+			port: &fakeReplayComparatorPort{
+				replayCasesFunc: func(ctx context.Context, unitID string, cases []*adapterkit.Case, target string, mode string, jobs int, rules *adapterkit.Rules) (*replay.ReplayReport, error) {
+					return &replay.ReplayReport{
+						UnitID:      unitID,
+						TotalCases:  1,
+						PassedCases: 0,
+						FailedCases: 0,
+						Results: []replay.CaseResult{
+							{CaseID: "case-001", UnitID: unitID, Passed: false, Error: "boom"},
+						},
+					}, nil
+				},
+			},
+			wantTotalCases: 1,
+			wantPassed:     false,
+			wantSummarySub: "FAIL",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			uc := diff.New(tc.port)
+			out, err := uc.Run(context.Background(), diff.Input{
+				UnitID: "unit-empty",
+				Target: "bin/target",
+			})
+			require.NoError(t, err)
+			require.NotNil(t, out)
+			assert.Equal(t, tc.wantTotalCases, out.TotalCases)
+			assert.Equal(t, tc.wantPassed, out.Passed)
+			assert.Contains(t, out.Summary, tc.wantSummarySub)
+
+			data, err := json.Marshal(out)
+			require.NoError(t, err)
+			require.NoError(t, schemas.ValidateV2("diff.output.schema.json", data))
+		})
+	}
+}
