@@ -107,6 +107,9 @@ func (s *Store) Transition(unitID string, target adapterkit.UnitState, opts Tran
 		if opts.Actor == "" {
 			return nil, fmt.Errorf("transition to Approved requires an approving Actor")
 		}
+		if err := s.validateApprovalEvidence(unit, opts.Evidence); err != nil {
+			return nil, err
+		}
 
 	case from == adapterkit.StateVerified && target == adapterkit.StateApproved:
 		// Skipping shadow requires explicit SkipShadow flag
@@ -115,6 +118,9 @@ func (s *Store) Transition(unitID string, target adapterkit.UnitState, opts Tran
 		}
 		if opts.Actor == "" {
 			return nil, fmt.Errorf("transition to Approved requires an approving Actor")
+		}
+		if err := s.validateApprovalEvidence(unit, opts.Evidence); err != nil {
+			return nil, err
 		}
 
 	case from == adapterkit.StateApproved && target == adapterkit.StateCutover:
@@ -155,6 +161,17 @@ func (s *Store) checkDependenciesMet(unit *adapterkit.Unit) error {
 }
 
 func validateEvidenceForUnit(unit *adapterkit.Unit, ev *adapterkit.Evidence) error {
+	return ValidateEvidenceForUnit(unit, ev)
+}
+
+func (s *Store) validateApprovalEvidence(unit *adapterkit.Unit, ev *adapterkit.Evidence) error {
+	if ev == nil {
+		var err error
+		ev, err = s.GetLatestEvidenceForUnit(unit.ID)
+		if err != nil {
+			return fmt.Errorf("%w: no valid evidence found for unit %q (%v); re-run gate", ErrEvidenceMissing, unit.ID, err)
+		}
+	}
 	return ValidateEvidenceForUnit(unit, ev)
 }
 
