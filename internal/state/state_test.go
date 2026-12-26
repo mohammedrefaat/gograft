@@ -193,10 +193,13 @@ func TestStateTransitionsAndGuards(t *testing.T) {
 		require.NoError(t, err)
 
 		validEvidence := &adapterkit.Evidence{
+			SchemaVersion:   adapterkit.SchemaVersionV2,
 			EvidenceID:      "evi-db-001",
 			UnitID:          "db",
 			CommitSHA:       "1111222233334444555566667777888899990000",
 			Profile:         adapterkit.ProfileReplay,
+			ProfileVersion:  adapterkit.CurrentProfileVersion,
+			ProfileChecks:   []string{"replay"},
 			VerifiedAt:      time.Now().UTC().Format(time.RFC3339),
 			VerifiedBy:      "verifier",
 			Checks:          []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusPass}},
@@ -277,10 +280,13 @@ func TestStateTransitionsAndGuards(t *testing.T) {
 
 		// Replay check failed
 		failedReplayEvidence := &adapterkit.Evidence{
+			SchemaVersion:   adapterkit.SchemaVersionV2,
 			EvidenceID:      "evi-fail",
 			UnitID:          "api",
 			CommitSHA:       "1111222233334444555566667777888899990000",
 			Profile:         adapterkit.ProfileReplay,
+			ProfileVersion:  adapterkit.CurrentProfileVersion,
+			ProfileChecks:   []string{"replay"},
 			Checks:          []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusFail}},
 			MismatchesCount: 0,
 		}
@@ -292,10 +298,13 @@ func TestStateTransitionsAndGuards(t *testing.T) {
 
 		// Valid replay evidence succeeds
 		goodEvidence := &adapterkit.Evidence{
+			SchemaVersion:   adapterkit.SchemaVersionV2,
 			EvidenceID:      "evi-api-001",
 			UnitID:          "api",
 			CommitSHA:       "1111222233334444555566667777888899990000",
 			Profile:         adapterkit.ProfileReplay,
+			ProfileVersion:  adapterkit.CurrentProfileVersion,
+			ProfileChecks:   []string{"replay"},
 			Checks:          []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusPass}},
 			MismatchesCount: 0,
 		}
@@ -408,7 +417,7 @@ func TestFullEvidenceProfileRequirements(t *testing.T) {
 			UnitID:         "core",
 			CommitSHA:      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			Profile:        adapterkit.ProfileFull,
-			ProfileVersion: adapterkit.FullProfileVersionV110,
+			ProfileVersion: adapterkit.CurrentProfileVersion,
 			ProfileChecks:  []string{"build", "format", "vet", "staticcheck", "race", "replay", "error_paths", "api_compat", "vulncheck"},
 			Checks: []adapterkit.GateCheck{
 				{Name: "build", Status: adapterkit.StatusPass},

@@ -54,11 +54,13 @@ func setupTestWorkspace(t *testing.T, unitID string, unitState adapterkit.UnitSt
 	// If commitSHA provided, record valid replay evidence
 	if commitSHA != "" {
 		ev := &adapterkit.Evidence{
-			SchemaVersion:   adapterkit.SchemaVersionV1Alpha1,
+			SchemaVersion:   adapterkit.SchemaVersionV2,
 			EvidenceID:      "ev-" + unitID,
 			UnitID:          unitID,
 			CommitSHA:       commitSHA,
 			Profile:         adapterkit.ProfileReplay,
+			ProfileVersion:  adapterkit.CurrentProfileVersion,
+			ProfileChecks:   []string{"replay"},
 			VerifiedAt:      time.Now().UTC().Format(time.RFC3339),
 			VerifiedBy:      "test-verifier",
 			MismatchesCount: 0,
@@ -287,4 +289,116 @@ func TestLift_LifecycleTransitionFromApproved(t *testing.T) {
 	u, err := store.GetUnit(unitID)
 	require.NoError(t, err)
 	assert.Equal(t, adapterkit.StateCompleted, u.State)
+}
+
+func TestLift_RefusesStaleOrMissingProfileVersion(t *testing.T) {
+	fullCheckNames := []string{"build", "format", "vet", "staticcheck", "race", "govulncheck", "replay", "error_paths", "api_compat"}
+	fullChecks := make([]adapterkit.GateCheck, 0, len(fullCheckNames))
+	for _, name := range fullCheckNames {
+		fullChecks = append(fullChecks, adapterkit.GateCheck{Name: name, Status: adapterkit.StatusPass})
+	}
+
+	tests := []struct {
+		name           string
+		schemaVersion  string
+		profileVersion string
+		emptyChecks    bool
+		wantBlocked    bool
+		wantSubstr     string
+	}{
+		{
+			name:           "old 1.1.0 profile_version blocked",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: adapterkit.FullProfileVersionV110,
+			wantBlocked:    true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "missing profile_version blocked",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: "",
+			wantBlocked:    true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "missing profile_checks blocked",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			emptyChecks:    true,
+			wantBlocked:    true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "stale v1alpha1 schema_version blocked",
+			schemaVersion:  adapterkit.SchemaVersionV1Alpha1,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			wantBlocked:    true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "current profile_version allowed",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			wantBlocked:    false,
+		},
+	}
+
+	for _, profile := range []adapterkit.EvidenceProfile{adapterkit.ProfileReplay, adapterkit.ProfileFull} {
+		for _, tc := range tests {
+			t.Run(string(profile)+"/"+tc.name, func(t *testing.T) {
+				unitID := "unit-" + string(profile)
+				wsDir, store := setupTestWorkspace(t, unitID, adapterkit.StateCutover, "", 0)
+
+				u, err := store.GetUnit(unitID)
+				require.NoError(t, err)
+				u.EvidenceProfile = profile
+				require.NoError(t, store.SaveUnit(u))
+
+				ev := &adapterkit.Evidence{
+					SchemaVersion:   tc.schemaVersion,
+					EvidenceID:      "ev-" + unitID,
+					UnitID:          unitID,
+					CommitSHA:       testCommitSHA,
+					Profile:         profile,
+					ProfileVersion:  tc.profileVersion,
+					VerifiedAt:      time.Now().UTC().Format(time.RFC3339),
+					VerifiedBy:      "test-verifier",
+					MismatchesCount: 0,
+				}
+				if profile == adapterkit.ProfileFull {
+					ev.ProfileChecks = fullCheckNames
+					ev.Checks = fullChecks
+				} else {
+					ev.ProfileChecks = []string{"replay"}
+					ev.Checks = []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusPass}}
+				}
+				if tc.emptyChecks {
+					ev.ProfileChecks = nil
+				}
+				require.NoError(t, store.SaveEvidence(ev))
+
+				engine := lift.NewEngine(lift.Options{
+					WorkspaceRoot: wsDir,
+					CommitSHA:     testCommitSHA,
+					Profile:       profile,
+					SkipBuild:     true,
+				})
+				res, err := engine.Run(context.Background())
+
+				if tc.wantBlocked {
+					require.ErrorIs(t, err, lift.ErrLiftBlocked)
+					require.NotNil(t, res)
+					assert.False(t, res.Success)
+					require.NotEmpty(t, res.Blockers)
+					assert.Contains(t, res.Blockers[0], tc.wantSubstr)
+					assert.FileExists(t, filepath.Join(wsDir, "legacy", "original.py"))
+				} else {
+					require.NoError(t, err)
+					require.NotNil(t, res)
+					assert.True(t, res.Success)
+					assert.Equal(t, []string{unitID}, res.CompletedUnits)
+				}
+			})
+		}
+	}
 }
