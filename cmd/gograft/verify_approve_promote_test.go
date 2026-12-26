@@ -100,6 +100,7 @@ func TestCLI_VerifyApprovePromote_FullWorkflow(t *testing.T) {
 	assert.Error(t, err, "verify without --target should fail")
 
 	// 5. Test verify success: advances unit to Verified and stores evidence
+	initTestGitRepo(t, tempDir)
 	stdout.Reset()
 	stderr.Reset()
 	err = runCLI([]string{
@@ -229,6 +230,7 @@ func TestCLI_Verify_RefusesOnMismatch(t *testing.T) {
 	defer badServer.Close()
 
 	// Verify should refuse transition due to mismatch
+	initTestGitRepo(t, tempDir)
 	stdout.Reset()
 	stderr.Reset()
 	err = runCLI([]string{
