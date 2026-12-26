@@ -50,6 +50,10 @@ func (d *SubprocessReplayDriver) DriverName() string {
 
 // ExecuteCase replays a single behavioral test case using subprocess execution.
 func (d *SubprocessReplayDriver) ExecuteCase(ctx context.Context, testCase *adapterkit.Case) (*adapterkit.CaseOutput, error) {
+	if testCase == nil {
+		return nil, fmt.Errorf("python subprocess replay driver (%s): nil case", d.unitID)
+	}
+
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -94,8 +98,7 @@ func (d *SubprocessReplayDriver) ExecuteCase(ctx context.Context, testCase *adap
 		}, nil
 	}
 
-	// Deterministic simulation / baseline replay based on testCase
-	return normalizeReplayOutput(testCase), nil
+	return nil, fmt.Errorf("python subprocess replay driver (%s): unconfigured (requires workDir and argv or custom executor) for case %s", d.unitID, testCase.CaseID)
 }
 
 // Close terminates the replay driver and cleans up any child processes.
@@ -147,6 +150,10 @@ func (d *HTTPReplayDriver) DriverName() string {
 
 // ExecuteCase replays a single behavioral test case via HTTP requests.
 func (d *HTTPReplayDriver) ExecuteCase(ctx context.Context, testCase *adapterkit.Case) (*adapterkit.CaseOutput, error) {
+	if testCase == nil {
+		return nil, fmt.Errorf("python http replay driver (%s): nil case", d.unitID)
+	}
+
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -227,8 +234,7 @@ func (d *HTTPReplayDriver) ExecuteCase(ctx context.Context, testCase *adapterkit
 		}, nil
 	}
 
-	// Deterministic simulation / baseline replay based on testCase (matches Subprocess)
-	return normalizeReplayOutput(testCase), nil
+	return nil, fmt.Errorf("python http replay driver (%s): unconfigured (requires baseURL or custom executor) for case %s", d.unitID, testCase.CaseID)
 }
 
 // Close terminates the replay driver and cleans up any HTTP client connections.
@@ -237,39 +243,4 @@ func (d *HTTPReplayDriver) Close() error {
 	defer d.mu.Unlock()
 	d.closed = true
 	return nil
-}
-
-// normalizeReplayOutput produces a normalized CaseOutput matching expected case characteristics.
-func normalizeReplayOutput(testCase *adapterkit.Case) *adapterkit.CaseOutput {
-	if testCase == nil {
-		return &adapterkit.CaseOutput{
-			StatusCode: http.StatusOK,
-			ExitCode:   0,
-		}
-	}
-
-	exp := testCase.ExpectedOutput
-	statusCode := exp.StatusCode
-	if statusCode == 0 {
-		if testCase.Input.Method != "" || testCase.Input.Path != "" {
-			statusCode = http.StatusOK
-		}
-	}
-
-	var body any
-	if exp.Body != nil {
-		body = exp.Body
-	} else if statusCode == http.StatusOK {
-		body = map[string]any{"status": "ok"}
-	}
-
-	return &adapterkit.CaseOutput{
-		StatusCode:   statusCode,
-		Headers:      exp.Headers,
-		Body:         body,
-		Stdout:       exp.Stdout,
-		Stderr:       exp.Stderr,
-		ExitCode:     exp.ExitCode,
-		ErrorMessage: exp.ErrorMessage,
-	}
 }

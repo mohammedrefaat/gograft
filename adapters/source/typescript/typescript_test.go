@@ -474,8 +474,18 @@ func TestReplayDrivers_Execution(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "hello from node service", bodyMap["greeting"])
 
-	// 2. Subprocess Driver executing node
-	subDriver := typescript.NewSubprocessDriver()
+	// 2. Subprocess Driver executing a real Node script
+	scriptPath := filepath.Join(t.TempDir(), "compute.js")
+	scriptSrc := `let raw = "";
+process.stdin.on("data", (chunk) => { raw += chunk; });
+process.stdin.on("end", () => {
+  const input = JSON.parse(raw);
+  process.stdout.write(JSON.stringify({ sum: input.x + input.y }));
+});
+`
+	require.NoError(t, os.WriteFile(scriptPath, []byte(scriptSrc), 0644))
+
+	subDriver := typescript.NewSubprocessDriver(typescript.WithSubprocessScript(scriptPath))
 	defer subDriver.Close()
 
 	assert.Equal(t, "typescript:subprocess", subDriver.DriverName())
@@ -500,8 +510,76 @@ func TestReplayDrivers_Execution(t *testing.T) {
 	assert.Equal(t, 0, subOut.ExitCode)
 	subBody, ok := subOut.Body.(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "ok", subBody["status"])
-	assert.Equal(t, "/compute", subBody["path"])
+	assert.Equal(t, float64(30), subBody["sum"])
+}
+
+func TestTypeScriptReplayDrivers_FailClosedWhenUnconfigured(t *testing.T) {
+	ctx := context.Background()
+	adapter := typescript.NewAdapter()
+
+	sampleCase := &adapterkit.Case{
+		SchemaVersion: adapterkit.SchemaVersionV1Alpha1,
+		CaseID:        "ts-fail-closed-01",
+		UnitID:        "api",
+		Kind:          adapterkit.KindHappy,
+		Runtime:       "typescript",
+		CapturedAt:    time.Now().UTC().Format(time.RFC3339),
+		Input: adapterkit.CaseInput{
+			Method: "POST",
+			Path:   "/compute",
+		},
+		ExpectedOutput: adapterkit.CaseOutput{
+			StatusCode: 200,
+			Body:       map[string]any{"total": 100},
+		},
+	}
+
+	drivers, err := adapter.CreateReplayDrivers(ctx, "api")
+	require.NoError(t, err)
+	singleDriver, err := adapter.CreateReplayDriver(ctx, "api")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name      string
+		driver    adapterkit.Replay
+		errSubstr string
+	}{
+		{
+			name:      "direct subprocess driver unconfigured",
+			driver:    typescript.NewSubprocessDriver(),
+			errSubstr: "unconfigured",
+		},
+		{
+			name:      "direct http driver unconfigured",
+			driver:    typescript.NewHTTPDriver(),
+			errSubstr: "unconfigured",
+		},
+		{
+			name:      "adapter CreateReplayDriver unconfigured",
+			driver:    singleDriver,
+			errSubstr: "unconfigured",
+		},
+		{
+			name:      "adapter CreateReplayDrivers subprocess unconfigured",
+			driver:    drivers[adapterkit.TransportSubprocess],
+			errSubstr: "unconfigured",
+		},
+		{
+			name:      "adapter CreateReplayDrivers http unconfigured",
+			driver:    drivers[adapterkit.TransportHTTP],
+			errSubstr: "unconfigured",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			defer tc.driver.Close()
+			out, err := tc.driver.ExecuteCase(ctx, sampleCase)
+			require.Error(t, err)
+			assert.Nil(t, out)
+			assert.Contains(t, err.Error(), tc.errSubstr)
+		})
+	}
 }
 
 // TestConformanceSuite executes the complete adapterkit conformance test suite

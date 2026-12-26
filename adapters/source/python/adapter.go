@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit/conformance"
@@ -308,27 +307,10 @@ func (a *Adapter) CreateReplayDrivers(ctx context.Context, unitID string) (map[a
 	}, nil
 }
 
-// RecordCases records or generates behavioral test cases for the specified unit.
+// RecordCases returns an explicit unsupported error until real Python target recording is wired.
+// It never fabricates passing cases or synthetic {"status": "ok"} outputs.
 func (a *Adapter) RecordCases(ctx context.Context, unitID string, inputs []adapterkit.CaseInput) ([]*adapterkit.Case, error) {
-	var cases []*adapterkit.Case
-	for i, in := range inputs {
-		caseID := fmt.Sprintf("case-%s-%04d", unitID, i+1)
-		cases = append(cases, &adapterkit.Case{
-			SchemaVersion:  adapterkit.SchemaVersionV1Alpha1,
-			CaseID:         caseID,
-			UnitID:         unitID,
-			Kind:           adapterkit.KindHappy,
-			SourceRevision: "HEAD",
-			Runtime:        "python",
-			CapturedAt:     time.Now().UTC().Format(time.RFC3339),
-			Input:          in,
-			ExpectedOutput: adapterkit.CaseOutput{
-				StatusCode: 200,
-				Body:       map[string]any{"status": "ok"},
-			},
-		})
-	}
-	return cases, nil
+	return nil, fmt.Errorf("python adapter (%s): case recording is not yet implemented; configure and execute a real Python target to record cases", unitID)
 }
 
 // CoverageLimits returns the declared coverage limits for the Python adapter.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mohammedrefaat/gograft/internal/sandbox"
@@ -143,23 +144,12 @@ func (a *Adapter) Execute(ctx context.Context, input adapterkit.CaseInput) (*ada
 		mergedEnv[k] = v
 	}
 
-	allowNet := a.allowNetwork
-	if _, ok := mergedEnv["HTTP_PROXY"]; ok {
-		allowNet = true
-	}
-	if _, ok := mergedEnv["SMTP_PORT"]; ok {
-		allowNet = true
-	}
-	if _, ok := mergedEnv["SMTP_SERVER"]; ok {
-		allowNet = true
-	}
-
 	sandboxCfg := sandbox.Config{
 		Command:         command,
 		Args:            args,
 		WorkingDir:      a.workingDir,
 		TempWorkingCopy: true,
-		AllowNetwork:    allowNet,
+		AllowNetwork:    a.allowNetwork,
 		Timeout:         a.timeout,
 		CustomEnv:       mergedEnv,
 	}
@@ -172,16 +162,18 @@ func (a *Adapter) Execute(ctx context.Context, input adapterkit.CaseInput) (*ada
 		return nil, fmt.Errorf("cli execution failed: %w", err)
 	}
 
+	cleanedStderr := stripBestEffortBanner(res.Stderr)
+
 	out := &adapterkit.CaseOutput{
 		Stdout:   res.Stdout,
-		Stderr:   res.Stderr,
+		Stderr:   cleanedStderr,
 		ExitCode: res.ExitCode,
 	}
 
 	if res.TimedOut {
 		out.ErrorMessage = "execution timed out"
 	} else if res.ExitCode != 0 {
-		out.ErrorMessage = res.Stderr
+		out.ErrorMessage = cleanedStderr
 	}
 
 	// If stdout is valid JSON, also parse into Body
@@ -199,4 +191,17 @@ func (a *Adapter) Execute(ctx context.Context, input adapterkit.CaseInput) (*ada
 // Close releases any resources associated with the adapter.
 func (a *Adapter) Close() error {
 	return nil
+}
+
+func stripBestEffortBanner(stderr string) string {
+	if strings.HasPrefix(stderr, sandbox.BestEffortWarning+"\r\n") {
+		return strings.TrimPrefix(stderr, sandbox.BestEffortWarning+"\r\n")
+	}
+	if strings.HasPrefix(stderr, sandbox.BestEffortWarning+"\n") {
+		return strings.TrimPrefix(stderr, sandbox.BestEffortWarning+"\n")
+	}
+	if stderr == sandbox.BestEffortWarning {
+		return ""
+	}
+	return stderr
 }
