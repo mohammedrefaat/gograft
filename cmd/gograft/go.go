@@ -111,7 +111,11 @@ Exit Codes:
 			fmt.Fprintf(stdout, "  %-7s %-12s - %s\n", badge, s.Name, s.Summary)
 		}
 
-		fmt.Println()
+		fmt.Fprintln(stdout)
+		if err != nil {
+			return exitErrorf(ExitCodeFail, "hot-path pipeline failed: %w", err)
+		}
+
 		if out.Status == hotpath.PipelineStatusPausedForImplementation {
 			fmt.Fprintf(stdout, "-> Pipeline paused waiting for developer implementation:\n")
 			fmt.Fprintf(stdout, "   %s\n", out.HumanActionRequired)
