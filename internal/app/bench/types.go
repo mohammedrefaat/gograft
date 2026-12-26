@@ -38,13 +38,11 @@ type EnvironmentInfo struct {
 	Cores           int    `json:"cores"`
 }
 
-// Output encapsulates the comparative benchmark report.
+// Output encapsulates the measured Go benchmark report.
 type Output struct {
 	SchemaVersion string             `json:"schema_version,omitempty"`
 	UnitID        string             `json:"unit_id"`
-	Original      LatencyPercentiles `json:"original"`
 	Go            GoBenchmarkMetrics `json:"go"`
-	SpeedupRatio  float64            `json:"speedup_ratio"`
 	Iterations    int                `json:"iterations"`
 	Warmup        int                `json:"warmup"`
 	Environment   EnvironmentInfo    `json:"environment"`

@@ -1492,6 +1492,7 @@ func (s *Server) handleFuzzBench(ctx context.Context, args json.RawMessage) (*To
 		Mode       string `json:"mode"`
 		Time       string `json:"time"`
 		Iterations int    `json:"iterations"`
+		Target     string `json:"target"`
 		Dir        string `json:"dir"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
@@ -1543,20 +1544,17 @@ func (s *Server) handleFuzzBench(ctx context.Context, args json.RawMessage) (*To
 		benchOut, err := benchUC.Run(ctx, bench.Input{
 			UnitID:     input.UnitID,
 			Iterations: benchIter,
+			Target:     input.Target,
 			Dir:        dir,
 		})
-		speedup := 1.0
-		status := "passed"
-		summary := "Benchmarks completed"
-		if err == nil && benchOut != nil {
-			speedup = benchOut.SpeedupRatio
+		if err != nil || benchOut == nil {
+			return nil, fmt.Errorf("benchmark failed: %w", err)
 		}
 		res := map[string]any{
-			"unit_id":       input.UnitID,
-			"mode":          "bench",
-			"status":        status,
-			"speedup_ratio": speedup,
-			"summary":       summary,
+			"unit_id": input.UnitID,
+			"mode":    "bench",
+			"status":  "passed",
+			"summary": benchOut.Summary,
 		}
 		data, _ := json.Marshal(res)
 		return &ToolCallResult{

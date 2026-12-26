@@ -42,8 +42,11 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	}
 
 	lang, err := uc.port.DetectLanguage(ctx, absDir, in.UnitID)
-	if err != nil || lang == "" {
-		lang = "python"
+	if err != nil {
+		return nil, fmt.Errorf("profiling failed: %w", err)
+	}
+	if lang == "" {
+		return nil, fmt.Errorf("profiling not supported: unable to detect source language in %q", absDir)
 	}
 
 	res, err := uc.port.ProfileUnit(ctx, absDir, in.UnitID, lang, top)

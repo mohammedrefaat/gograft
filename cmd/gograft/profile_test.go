@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
-	"github.com/mohammedrefaat/gograft/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,138 +44,114 @@ func TestCLI_ProfileValidationErrors(t *testing.T) {
 	})
 }
 
+func TestCLI_ProfileNotSupported(t *testing.T) {
+	tests := []struct {
+		name     string
+		language string
+		files    map[string]string
+		unitID   string
+	}{
+		{
+			name:     "empty_go_project",
+			language: "go",
+			unitID:   "pkg/hash",
+		},
+		{
+			name:     "empty_typescript_project",
+			language: "typescript",
+			unitID:   "pkg/tokenizer",
+		},
+		{
+			name:     "empty_python_project",
+			language: "python",
+			unitID:   "core/transform",
+		},
+		{
+			name:     "python_project_with_source_file",
+			language: "python",
+			files:    map[string]string{"app.py": "def real_func():\n    return 42\n"},
+			unitID:   "app",
+		},
+		{
+			name:   "empty_dir_no_manifest",
+			unitID: "unknown/unit",
+		},
+	}
+
+	forbiddenOutputs := []string{
+		"parseTokenStream",
+		"src/parser.ts:88",
+		"FastHash",
+		"pkg/hash/hasher.go",
+		"compute_metrics",
+		"core/calculator.py",
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+
+			if tc.language != "" {
+				manifestDir := filepath.Join(tempDir, ".gograft")
+				require.NoError(t, os.MkdirAll(manifestDir, 0755))
+				manifest := adapterkit.Manifest{
+					SchemaVersion:  adapterkit.SchemaVersionV1,
+					ProjectName:    tc.name,
+					SourceLanguage: tc.language,
+					TargetLanguage: "go",
+					Units:          []string{tc.unitID},
+				}
+				manifestData, err := json.Marshal(manifest)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(manifestDir, "manifest.json"), manifestData, 0644))
+			}
+
+			for relPath, content := range tc.files {
+				fullPath := filepath.Join(tempDir, relPath)
+				require.NoError(t, os.MkdirAll(filepath.Dir(fullPath), 0755))
+				require.NoError(t, os.WriteFile(fullPath, []byte(content), 0644))
+			}
+
+			var stdout, stderr bytes.Buffer
+			err := runCLI([]string{
+				"profile",
+				"--unit=" + tc.unitID,
+				"--top=5",
+				"--dir=" + tempDir,
+				"--json",
+			}, &stdout, &stderr)
+			require.Error(t, err)
+			assert.Equal(t, ExitCodeInternal, GetExitCode(err))
+			assert.Contains(t, err.Error(), "not supported")
+			assert.Empty(t, stdout.String())
+
+			for _, forbidden := range forbiddenOutputs {
+				assert.NotContains(t, err.Error(), forbidden)
+				assert.NotContains(t, stdout.String(), forbidden)
+			}
+
+			// Ensure no report file was written
+			entries, _ := os.ReadDir(filepath.Join(tempDir, ".gograft", "reports"))
+			assert.Empty(t, entries)
+		})
+	}
+}
+
 func TestCLI_ProfilePythonService(t *testing.T) {
 	repoRoot, err := filepath.Abs("../..")
 	require.NoError(t, err)
 	pyDir := filepath.Join(repoRoot, "testdata", "python_service")
 
-	// 1. Table output test
-	t.Run("table_output", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		err := runCLI([]string{
-			"profile",
-			"--unit=core/transform",
-			"--top=5",
-			"--dir=" + pyDir,
-		}, &stdout, &stderr)
-		require.NoError(t, err)
-
-		out := stdout.String()
-		assert.Contains(t, out, `gograft profile: unit "core/transform"`)
-		assert.Contains(t, out, "Language:        python")
-		assert.Contains(t, out, "Profiler:        cProfile")
-		assert.Contains(t, out, "Rank")
-		assert.Contains(t, out, "Function")
-		assert.Contains(t, out, "File:Line")
-		assert.Contains(t, out, "Self %")
-		assert.Contains(t, out, "Cumulative %")
-		assert.Contains(t, out, "Pure? (Heuristic)")
-		assert.Contains(t, out, "Purity Reason")
-		assert.Contains(t, out, "Notice: Purity assessment is a static/runtime heuristic")
-	})
-
-	// 2. JSON output and schema validation test
-	t.Run("json_schema_validation", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		err := runCLI([]string{
-			"profile",
-			"--unit=core/transform",
-			"--top=5",
-			"--dir=" + pyDir,
-			"--json",
-		}, &stdout, &stderr)
-		require.NoError(t, err)
-
-		jsonData := stdout.Bytes()
-		err = schemas.ValidateV2("profile.report.schema.json", jsonData)
-		require.NoError(t, err, "profile --json output must validate against profile.report.schema.json")
-
-		var report struct {
-			UnitID     string `json:"unit_id"`
-			Language   string `json:"language"`
-			Profiler   string `json:"profiler"`
-			Top        int    `json:"top"`
-			Candidates []struct {
-				Rank            int     `json:"rank"`
-				FunctionName    string  `json:"function_name"`
-				File            string  `json:"file"`
-				SelfPercent     float64 `json:"self_percent"`
-				IsPureHeuristic bool    `json:"is_pure_heuristic"`
-				PurityReason    string  `json:"purity_reason"`
-			} `json:"candidates"`
-			Summary string `json:"summary"`
-		}
-		require.NoError(t, json.Unmarshal(jsonData, &report))
-		assert.Equal(t, "core/transform", report.UnitID)
-		assert.Equal(t, "python", report.Language)
-		assert.Equal(t, "cProfile", report.Profiler)
-		assert.Equal(t, 5, report.Top)
-		assert.NotEmpty(t, report.Candidates)
-
-		// Verify 1-based ranking and purity labeling
-		for i, c := range report.Candidates {
-			assert.Equal(t, i+1, c.Rank)
-			assert.NotEmpty(t, c.FunctionName)
-			assert.NotEmpty(t, c.File)
-			assert.NotEmpty(t, c.PurityReason)
-		}
-
-		// Verify report was persisted under .gograft/reports/profile_core_transform.json
-		reportPath := filepath.Join(pyDir, ".gograft", "reports", "profile_core_transform.json")
-		assert.FileExists(t, reportPath)
-	})
-}
-
-func TestCLI_ProfileTypeScript(t *testing.T) {
-	tempDir := t.TempDir()
-
-	// Setup manifest declaring TypeScript
-	manifestDir := filepath.Join(tempDir, ".gograft")
-	require.NoError(t, os.MkdirAll(manifestDir, 0755))
-
-	manifest := adapterkit.Manifest{
-		SchemaVersion:  adapterkit.SchemaVersionV1,
-		ProjectName:    "ts-service",
-		SourceLanguage: "typescript",
-		TargetLanguage: "go",
-		Units:          []string{"pkg/tokenizer"},
-	}
-	manifestData, err := json.Marshal(manifest)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(manifestDir, "manifest.json"), manifestData, 0644))
-
 	var stdout, stderr bytes.Buffer
 	err = runCLI([]string{
 		"profile",
-		"--unit=pkg/tokenizer",
+		"--unit=core/transform",
 		"--top=5",
-		"--dir=" + tempDir,
-		"--json",
+		"--dir=" + pyDir,
 	}, &stdout, &stderr)
-	require.NoError(t, err)
-
-	jsonData := stdout.Bytes()
-	err = schemas.ValidateV2("profile.report.schema.json", jsonData)
-	require.NoError(t, err, "TypeScript profile output must validate against profile.report.schema.json")
-
-	var report struct {
-		UnitID     string `json:"unit_id"`
-		Language   string `json:"language"`
-		Profiler   string `json:"profiler"`
-		Candidates []struct {
-			Rank            int    `json:"rank"`
-			FunctionName    string `json:"function_name"`
-			IsPureHeuristic bool   `json:"is_pure_heuristic"`
-			PurityReason    string `json:"purity_reason"`
-		} `json:"candidates"`
-	}
-	require.NoError(t, json.Unmarshal(jsonData, &report))
-	assert.Equal(t, "pkg/tokenizer", report.UnitID)
-	assert.Equal(t, "typescript", report.Language)
-	assert.Equal(t, "v8_cpuprofile", report.Profiler)
-	assert.NotEmpty(t, report.Candidates)
-	assert.Equal(t, 1, report.Candidates[0].Rank)
-	assert.Equal(t, "parseTokenStream", report.Candidates[0].FunctionName)
-	assert.True(t, report.Candidates[0].IsPureHeuristic)
-	assert.Contains(t, report.Candidates[0].PurityReason, "heuristic")
+	require.Error(t, err)
+	assert.Equal(t, ExitCodeInternal, GetExitCode(err))
+	assert.Contains(t, err.Error(), "not supported")
+	assert.Empty(t, stdout.String())
+	assert.NotContains(t, err.Error(), "compute_metrics")
 }

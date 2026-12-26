@@ -3,12 +3,11 @@ package bench
 import (
 	"context"
 	"fmt"
-	"math"
 	"path/filepath"
 	"time"
 )
 
-// UseCase coordinates comparative latency benchmarking, memory profiling, and speedup analysis.
+// UseCase coordinates Go target latency benchmarking and memory profiling.
 type UseCase struct {
 	port BenchPort
 }
@@ -21,10 +20,13 @@ func New(port BenchPort) *UseCase {
 	return &UseCase{port: port}
 }
 
-// Run executes the comparative benchmarking pipeline.
+// Run executes the benchmarking pipeline against the specified target.
 func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	if in.UnitID == "" {
 		return nil, fmt.Errorf("unit ID is required")
+	}
+	if in.Target == "" {
+		return nil, fmt.Errorf("target is required")
 	}
 
 	dir := in.Dir
@@ -64,28 +66,17 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		return nil, fmt.Errorf("benchmark execution failed: %w", err)
 	}
 
-	// Calculate speedup ratio: Original p50 / Go p50 (or mean if p50 == 0)
-	speedupRatio := 1.0
-	if res.Go.P50NS > 0 && res.Original.P50NS > 0 {
-		speedupRatio = res.Original.P50NS / res.Go.P50NS
-	} else if res.Go.MeanNS > 0 && res.Original.MeanNS > 0 {
-		speedupRatio = res.Original.MeanNS / res.Go.MeanNS
-	}
-	// Round to 2 decimal places
-	speedupRatio = math.Round(speedupRatio*100) / 100
-
-	// Rule: Always attach Environment and Iterations to speedup ratio for reproducibility
-	summary := fmt.Sprintf("Go is %.2fx faster than original (p50: %.0fns vs %.0fns) [%d iterations, %d warmup | %s, %s]",
-		speedupRatio, res.Go.P50NS, res.Original.P50NS, iterations, warmup, res.Environment.CPUModel, res.Environment.OS)
+	// Always attach Environment and Iterations for reproducibility.
+	summary := fmt.Sprintf("Go benchmark completed (p50: %.0fns, p95: %.0fns, p99: %.0fns, mean: %.0fns, %.1f ops/sec, %d allocs/op, %d B/op) [%d iterations, %d warmup | %s, %s]",
+		res.Go.P50NS, res.Go.P95NS, res.Go.P99NS, res.Go.MeanNS, res.Go.ThroughputOpsSec, res.Go.AllocsPerOp, res.Go.BytesPerOp,
+		iterations, warmup, res.Environment.CPUModel, res.Environment.OS)
 
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 
 	out := &Output{
 		SchemaVersion: "v2",
 		UnitID:        in.UnitID,
-		Original:      res.Original,
 		Go:            res.Go,
-		SpeedupRatio:  speedupRatio,
 		Iterations:    iterations,
 		Warmup:        warmup,
 		Environment:   res.Environment,
