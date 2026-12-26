@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
@@ -250,6 +251,105 @@ func (s *Store) SaveUnit(u *adapterkit.Unit) error {
 		return fmt.Errorf("failed to marshal unit %s: %w", u.ID, err)
 	}
 	return atomicWriteFile(s.unitFilePath(u.ID), data)
+}
+
+// validateOriginalSpecSecrets fails closed if spec.Cmd or spec.BaseURL contains a detected secret literal.
+// Email findings (PII) are excluded, matching internal/audit/secrets.go.
+func validateOriginalSpecSecrets(spec *adapterkit.OriginalSpec) error {
+	check := func(field, value string) error {
+		if value == "" {
+			return nil
+		}
+		for _, f := range redactor.Detect(value) {
+			if f.Kind == redactor.KindEmail {
+				continue
+			}
+			return fmt.Errorf("secret literal (%s) detected in original %s; pass secrets via environment variable name in env_allowlist instead", f.Kind, field)
+		}
+		return nil
+	}
+	for i, tok := range spec.Cmd {
+		if err := check(fmt.Sprintf("cmd[%d]", i), tok); err != nil {
+			return err
+		}
+	}
+	if len(spec.Cmd) > 1 {
+		if err := check("cmd", strings.Join(spec.Cmd, " ")); err != nil {
+			return err
+		}
+	}
+	if err := check("base_url", spec.BaseURL); err != nil {
+		return err
+	}
+	return nil
+}
+
+// cloneOriginalSpec returns a defensive deep copy of spec.
+func cloneOriginalSpec(spec *adapterkit.OriginalSpec) *adapterkit.OriginalSpec {
+	cp := *spec
+	if spec.Cmd != nil {
+		cp.Cmd = append([]string(nil), spec.Cmd...)
+	}
+	if spec.EnvAllowlist != nil {
+		cp.EnvAllowlist = append([]string(nil), spec.EnvAllowlist...)
+	}
+	return &cp
+}
+
+// SetOriginalSpec validates spec (including fail-closed secret scanning), sets u.Original
+// and u.SchemaVersion = "v2" under the unit OS file lock, and writes atomically without
+// altering u.State.
+func (s *Store) SetOriginalSpec(unitID string, spec *adapterkit.OriginalSpec) error {
+	if unitID == "" {
+		return fmt.Errorf("cannot set original spec with empty unit ID")
+	}
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+	if err := validateOriginalSpecSecrets(spec); err != nil {
+		return err
+	}
+
+	targetPath := s.unitFilePath(unitID)
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("failed to create directory %s: %w", dir, err)
+	}
+
+	lockPath := targetPath + ".lock"
+	fileLock := flock.New(lockPath)
+	if err := fileLock.Lock(); err != nil {
+		return fmt.Errorf("failed to acquire OS file lock for %s: %w", targetPath, err)
+	}
+	defer func() {
+		_ = fileLock.Unlock()
+	}()
+
+	data, err := os.ReadFile(targetPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ErrUnitNotFound
+		}
+		return err
+	}
+
+	var u adapterkit.Unit
+	if err := json.Unmarshal(data, &u); err != nil {
+		return fmt.Errorf("failed to parse unit %s: %w", unitID, err)
+	}
+
+	u.Original = cloneOriginalSpec(spec)
+	if u.Original.RecordedAt == "" {
+		u.Original.RecordedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	u.SchemaVersion = adapterkit.SchemaVersionV2
+	u.LastUpdated = time.Now().UTC().Format(time.RFC3339)
+
+	out, err := json.MarshalIndent(&u, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal unit %s: %w", unitID, err)
+	}
+	return writeTempSyncRename(targetPath, out)
 }
 
 // GetUnit reads the unit state file. If the unit is currently in progress but its local lease has expired,

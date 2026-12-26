@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mohammedrefaat/gograft/internal/audit"
+	"github.com/mohammedrefaat/gograft/internal/origrunner"
 	"github.com/mohammedrefaat/gograft/internal/recorder"
 	"github.com/mohammedrefaat/gograft/internal/recorder/effects"
 	"github.com/mohammedrefaat/gograft/internal/recorder/fromtests"
@@ -131,6 +132,7 @@ Exit Codes:
 
 	recordedCount := 0
 	var lastResult *recorder.RecordResult
+	var pendingOriginalSpec *adapterkit.OriginalSpec
 
 	switch {
 	case *fromTests:
@@ -227,6 +229,18 @@ Exit Codes:
 		command := tokens[0]
 		cmdArgs := tokens[1:]
 
+		candidateSpec := &adapterkit.OriginalSpec{
+			Transport:  adapterkit.OriginalTransportCLI,
+			Cmd:        append([]string(nil), tokens...),
+			RecordedAt: time.Now().UTC().Format(time.RFC3339),
+		}
+		if err := candidateSpec.Validate(); err != nil {
+			return exitErrorf(ExitCodeUsage, "invalid original command spec: %w", err)
+		}
+		if err := origrunner.CheckNoSecrets(candidateSpec); err != nil {
+			return exitErrorf(ExitCodeUsage, "%w", err)
+		}
+
 		input := adapterkit.CaseInput{
 			Argv: append([]string{command}, cmdArgs...),
 		}
@@ -241,6 +255,7 @@ Exit Codes:
 		}
 		recordedCount++
 		lastResult = res
+		pendingOriginalSpec = candidateSpec
 
 	case *curlStr != "":
 		kind := adapterkit.CaseKind(*kindStr)
@@ -261,6 +276,21 @@ Exit Codes:
 			}
 		}
 		targetURL := resolveCurlTargetURL(*curlStr, *urlStr, input.Path)
+		baseURL, err := origrunner.SanitizeBaseURL(targetURL, false)
+		if err != nil {
+			return exitErrorf(ExitCodeUsage, "invalid original URL: %w", err)
+		}
+		candidateSpec := &adapterkit.OriginalSpec{
+			Transport:  adapterkit.OriginalTransportHTTP,
+			BaseURL:    baseURL,
+			RecordedAt: time.Now().UTC().Format(time.RFC3339),
+		}
+		if err := candidateSpec.Validate(); err != nil {
+			return exitErrorf(ExitCodeUsage, "invalid original HTTP spec: %w", err)
+		}
+		if err := origrunner.CheckNoSecrets(candidateSpec); err != nil {
+			return exitErrorf(ExitCodeUsage, "%w", err)
+		}
 		execFn := createHTTPExecutionFunc(targetURL, effectsMgr)
 		res, err := rec.RecordCase(ctx, *unitID, *input, kind, execFn)
 		if err != nil {
@@ -268,6 +298,7 @@ Exit Codes:
 		}
 		recordedCount++
 		lastResult = res
+		pendingOriginalSpec = candidateSpec
 
 	case *urlStr != "":
 		kind := adapterkit.CaseKind(*kindStr)
@@ -275,6 +306,21 @@ Exit Codes:
 			WorkspaceRoot: absPath,
 			Store:         store,
 		})
+		baseURL, err := origrunner.SanitizeBaseURL(*urlStr, false)
+		if err != nil {
+			return exitErrorf(ExitCodeUsage, "invalid original URL: %w", err)
+		}
+		candidateSpec := &adapterkit.OriginalSpec{
+			Transport:  adapterkit.OriginalTransportHTTP,
+			BaseURL:    baseURL,
+			RecordedAt: time.Now().UTC().Format(time.RFC3339),
+		}
+		if err := candidateSpec.Validate(); err != nil {
+			return exitErrorf(ExitCodeUsage, "invalid original HTTP spec: %w", err)
+		}
+		if err := origrunner.CheckNoSecrets(candidateSpec); err != nil {
+			return exitErrorf(ExitCodeUsage, "%w", err)
+		}
 		recordPath := *urlStr
 		if parsed, err := url.Parse(*urlStr); err == nil && parsed.Scheme != "" && parsed.Host != "" {
 			recordPath = parsed.RequestURI()
@@ -293,15 +339,33 @@ Exit Codes:
 		}
 		recordedCount++
 		lastResult = res
+		pendingOriginalSpec = candidateSpec
 
 	default:
 		return exitErrorf(ExitCodeUsage, "must specify --cmd, --curl, --url, or --from-tests to record")
 	}
 
-	// Update unit lifecycle: if Planned, advance to Recorded
+	// Update unit original spec (never from --from-tests) and lifecycle state if unit exists.
 	u, err := store.GetUnit(*unitID)
-	if err == nil && u.State == adapterkit.StatePlanned {
-		_, _ = store.Transition(*unitID, adapterkit.StateRecorded, state.TransitionOptions{})
+	if err == nil {
+		if pendingOriginalSpec != nil {
+			if prev := u.Original; prev != nil {
+				changed := prev.Transport != pendingOriginalSpec.Transport ||
+					prev.BaseURL != pendingOriginalSpec.BaseURL ||
+					strings.Join(prev.Cmd, "\x00") != strings.Join(pendingOriginalSpec.Cmd, "\x00")
+				if changed {
+					fmt.Fprintf(stdout, "Updated original invocation spec for unit %q\n", *unitID)
+				}
+			}
+			if setErr := store.SetOriginalSpec(*unitID, pendingOriginalSpec); setErr != nil {
+				return exitErrorf(ExitCodeInternal, "failed to save original spec for unit %q: %w", *unitID, setErr)
+			}
+		}
+		if u.State == adapterkit.StatePlanned {
+			_, _ = store.Transition(*unitID, adapterkit.StateRecorded, state.TransitionOptions{})
+		}
+	} else if pendingOriginalSpec != nil && !errors.Is(err, state.ErrUnitNotFound) {
+		return exitErrorf(ExitCodeInternal, "failed to load unit %q: %w", *unitID, err)
 	}
 
 	if !*fromTests {

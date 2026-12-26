@@ -280,6 +280,15 @@ func migrateJSONFile(filePath, schemaFileName string) (bool, error) {
 		return false, nil
 	}
 
+	if currentVersion == adapterkit.SchemaVersionV2 {
+		if _, err := schemas.GetSchema(adapterkit.SchemaVersionV2, schemaFileName); err == nil {
+			if err := schemas.ValidateJSON(adapterkit.SchemaVersionV2, schemaFileName, data); err != nil {
+				return false, fmt.Errorf("validation failed for existing v2 file %s: %w", filePath, err)
+			}
+			return false, nil
+		}
+	}
+
 	if currentVersion != adapterkit.SchemaVersionV1Alpha1 {
 		return false, fmt.Errorf("unsupported schema_version %q in %s", currentVersion, filePath)
 	}
