@@ -559,6 +559,10 @@ func TestMCP_NewV2Tools_EndToEnd(t *testing.T) {
 
 	// 4. hotpath
 	t.Run("tool_hotpath", func(t *testing.T) {
+		casesPath := filepath.Join(tempDir, ".gograft", "cases", "pkg", "auth.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(casesPath), 0755))
+		require.NoError(t, os.WriteFile(casesPath, []byte(`{"case_id":"c1","input":{},"output":{"ok":true}}`+"\n"), 0644))
+
 		args, _ := json.Marshal(map[string]any{"unit_id": "pkg/auth", "function": "login", "dir": tempDir})
 		params, _ := json.Marshal(mcp.ToolCallParams{Name: "hotpath", Arguments: args})
 		resp := sendMCPRequest(t, server, &mcp.JSONRPCRequest{JSONRPC: "2.0", ID: 13, Method: "tools/call", Params: params})
@@ -730,6 +734,102 @@ func TestMCP_MarkVerified_RejectsStaleEvidenceProfile(t *testing.T) {
 			assert.True(t, toolRes.IsError)
 			assert.Contains(t, toolRes.Content[0].Text, "TRANSITION REJECTED")
 			assert.Contains(t, toolRes.Content[0].Text, tc.wantSubstr)
+		})
+	}
+}
+
+func TestMCP_Hotpath_FailClosed(t *testing.T) {
+	tests := []struct {
+		name       string
+		unitID     string
+		setup      func(t *testing.T, tempDir string, store *state.Store)
+		wantSubstr string
+		check      func(t *testing.T, tempDir string, store *state.Store)
+	}{
+		{
+			name:       "missing unit fails closed",
+			unitID:     "pkg/missing",
+			setup:      func(t *testing.T, tempDir string, store *state.Store) {},
+			wantSubstr: "unit not found",
+			check: func(t *testing.T, tempDir string, store *state.Store) {
+				assert.NoFileExists(t, filepath.Join(tempDir, ".gograft", "cases", "pkg", "missing.jsonl"))
+				assert.NoFileExists(t, filepath.Join(tempDir, ".gograft", "units", "pkg", "missing.json"))
+			},
+		},
+		{
+			name:       "missing recorded cases fails closed without inventing case",
+			unitID:     "pkg/auth",
+			setup:      func(t *testing.T, tempDir string, store *state.Store) {},
+			wantSubstr: "no recorded cases found",
+			check: func(t *testing.T, tempDir string, store *state.Store) {
+				assert.NoFileExists(t, filepath.Join(tempDir, ".gograft", "cases", "pkg", "auth.jsonl"))
+				u, err := store.GetUnit("pkg/auth")
+				require.NoError(t, err)
+				assert.Equal(t, adapterkit.StatePlanned, u.State)
+			},
+		},
+		{
+			name:   "implemented unit stops at unimplemented replay step with IsError",
+			unitID: "pkg/auth",
+			setup: func(t *testing.T, tempDir string, store *state.Store) {
+				u, err := store.Transition("pkg/auth", adapterkit.StateRecorded, state.TransitionOptions{})
+				require.NoError(t, err)
+				require.Equal(t, adapterkit.StateRecorded, u.State)
+				u, err = store.Transition("pkg/auth", adapterkit.StateReady, state.TransitionOptions{})
+				require.NoError(t, err)
+				require.Equal(t, adapterkit.StateReady, u.State)
+
+				casesPath := filepath.Join(tempDir, ".gograft", "cases", "pkg", "auth.jsonl")
+				require.NoError(t, os.MkdirAll(filepath.Dir(casesPath), 0755))
+				require.NoError(t, os.WriteFile(casesPath, []byte(`{"case_id":"c1","input":{},"output":{"ok":true}}`+"\n"), 0644))
+
+				implPath := filepath.Join(tempDir, "bridges", "pkg", "auth", "handlers_impl.go")
+				require.NoError(t, os.MkdirAll(filepath.Dir(implPath), 0755))
+				require.NoError(t, os.WriteFile(implPath, []byte("package main\ntype HandlersImpl struct{}\n"), 0644))
+			},
+			wantSubstr: "gograft replay --unit pkg/auth",
+			check: func(t *testing.T, tempDir string, store *state.Store) {
+				u, err := store.GetUnit("pkg/auth")
+				require.NoError(t, err)
+				assert.Equal(t, adapterkit.StateReady, u.State)
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir, store := setupTestMCPWorkspace(t)
+			tc.setup(t, tempDir, store)
+
+			server := mcp.NewServer()
+			server.WorkspaceRoot = tempDir
+
+			args, _ := json.Marshal(map[string]any{
+				"unit_id":  tc.unitID,
+				"function": "login",
+				"dir":      tempDir,
+			})
+			params, _ := json.Marshal(mcp.ToolCallParams{
+				Name:      "hotpath",
+				Arguments: args,
+			})
+			resp := sendMCPRequest(t, server, &mcp.JSONRPCRequest{
+				JSONRPC: "2.0",
+				ID:      200,
+				Method:  "tools/call",
+				Params:  params,
+			})
+
+			resBytes, _ := json.Marshal(resp.Result)
+			var toolRes mcp.ToolCallResult
+			require.NoError(t, json.Unmarshal(resBytes, &toolRes))
+
+			assert.True(t, toolRes.IsError, "expected MCP tool error for case %q", tc.name)
+			require.NotEmpty(t, toolRes.Content)
+			assert.Contains(t, toolRes.Content[0].Text, tc.wantSubstr)
+			assert.NotContains(t, toolRes.Content[0].Text, "0 replay mismatches")
+			assert.NotContains(t, toolRes.Content[0].Text, "ready_for_approval")
+			tc.check(t, tempDir, store)
 		})
 	}
 }

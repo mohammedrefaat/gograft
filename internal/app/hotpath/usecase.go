@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
@@ -23,6 +24,8 @@ func New(port HotpathPort) *UseCase {
 }
 
 // Run executes the hot-path porting pipeline up to the human boundary or implementation pause.
+// It fails closed if the unit or recorded cases do not exist, or when a step is unimplemented.
+// Durable unit state changes occur exclusively via the state machine (TransitionUnit).
 func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	if in.UnitID == "" {
 		return nil, fmt.Errorf("unit ID is required")
@@ -42,22 +45,20 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		return nil, fmt.Errorf("failed to load unit state: %w", err)
 	}
 
-	if unit.Metadata == nil {
-		unit.Metadata = make(map[string]any)
+	ps, err := uc.port.LoadPipelineState(absDir, in.UnitID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load hot-path pipeline state: %w", err)
 	}
-	unit.Metadata["kind"] = "hotpath"
-
-	pipelineState, _ := unit.Metadata["pipeline"].(map[string]any)
-	if pipelineState == nil {
-		pipelineState = make(map[string]any)
-		unit.Metadata["pipeline"] = pipelineState
+	if ps == nil {
+		ps = &PipelineState{Steps: make(map[string]string)}
+	}
+	if ps.Steps == nil {
+		ps.Steps = make(map[string]string)
 	}
 
 	fn := in.Function
 	if fn == "" {
-		if storedFn, ok := unit.Metadata["hotpath_function"].(string); ok && storedFn != "" {
-			fn = storedFn
-		}
+		fn = ps.Function
 	}
 
 	out := &Output{
@@ -70,22 +71,76 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		Timestamp:     time.Now().UTC().Format(time.RFC3339),
 	}
 
+	// Pre-flight check: require existing recorded cases before modifying anything or scaffolding bridges.
+	caseCount, err := uc.port.EnsureCases(ctx, absDir, in.UnitID, fn)
+	if err != nil {
+		out.CurrentStep = StepRecord
+		out.Status = PipelineStatusFailed
+		out.Steps = append(out.Steps, StepResult{
+			Name:    StepRecord,
+			Status:  StepStatusFailed,
+			Summary: fmt.Sprintf("Recorded behavioral cases required: %v", err),
+		})
+		return out, fmt.Errorf("recording cases failed: %w", err)
+	}
+
 	isStepDone := func(stepName string) bool {
 		if in.Force {
 			return false
 		}
-		status, ok := pipelineState[stepName].(string)
-		return ok && status == string(StepStatusCompleted)
+		return ps.Steps[stepName] == string(StepStatusCompleted)
 	}
 
 	markStepDone := func(stepName string, summary string, artifacts []string) {
-		pipelineState[stepName] = string(StepStatusCompleted)
+		ps.Steps[stepName] = string(StepStatusCompleted)
 		out.Steps = append(out.Steps, StepResult{
 			Name:      stepName,
 			Status:    StepStatusCompleted,
 			Summary:   summary,
 			Artifacts: artifacts,
 		})
+	}
+
+	savePipeline := func() error {
+		if err := uc.port.SavePipelineState(absDir, in.UnitID, ps); err != nil {
+			out.Status = PipelineStatusFailed
+			return fmt.Errorf("failed to persist hot-path pipeline state: %w", err)
+		}
+		return nil
+	}
+
+	transition := func(stepName string, target adapterkit.UnitState, opts state.TransitionOptions) error {
+		updated, err := uc.port.TransitionUnit(absDir, in.UnitID, target, opts)
+		if err != nil {
+			out.Status = PipelineStatusFailed
+			out.Steps = append(out.Steps, StepResult{
+				Name:    stepName,
+				Status:  StepStatusFailed,
+				Summary: fmt.Sprintf("State transition %s -> %s rejected: %v", unit.State, target, err),
+			})
+			return fmt.Errorf("state transition %s -> %s failed: %w", unit.State, target, err)
+		}
+		unit = updated
+		out.UnitState = string(unit.State)
+		return nil
+	}
+
+	stepFailure := func(stepName, label, summary string, err error) (*Output, error) {
+		if summary == "" && err != nil {
+			summary = err.Error()
+		} else if err != nil {
+			summary = fmt.Sprintf("%s (%v)", summary, err)
+		}
+		out.Status = PipelineStatusFailed
+		out.Steps = append(out.Steps, StepResult{
+			Name:    stepName,
+			Status:  StepStatusFailed,
+			Summary: fmt.Sprintf("%s failed: %s", label, summary),
+		})
+		if err != nil {
+			return out, fmt.Errorf("%s failed: %w", label, err)
+		}
+		return out, fmt.Errorf("%s failed: %s", label, summary)
 	}
 
 	// ---------------------------------------------------------
@@ -101,52 +156,39 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	} else {
 		selectedFn, err := uc.port.DetectOrSelectFunction(ctx, absDir, in.UnitID, fn)
 		if err != nil {
-			out.Status = PipelineStatusFailed
-			out.Steps = append(out.Steps, StepResult{
-				Name:    StepTarget,
-				Status:  StepStatusFailed,
-				Summary: fmt.Sprintf("Failed to select target function: %v", err),
-			})
-			return out, fmt.Errorf("target selection failed: %w", err)
+			return stepFailure(StepTarget, "target selection", "", err)
 		}
 		fn = selectedFn
 		out.Function = fn
-		unit.Metadata["hotpath_function"] = fn
-		if unit.State == "" || unit.State == adapterkit.StatePlanned {
-			unit.State = adapterkit.StatePlanned
-		}
+		ps.Function = fn
 		markStepDone(StepTarget, fmt.Sprintf("Identified hot-path target function: %s", fn), nil)
-		_ = uc.port.SaveUnit(absDir, unit)
+		if err := savePipeline(); err != nil {
+			return out, err
+		}
 	}
 
 	// ---------------------------------------------------------
-	// Step 2: Record Cases
+	// Step 2: Verify Recorded Cases
 	// ---------------------------------------------------------
 	out.CurrentStep = StepRecord
 	if isStepDone(StepRecord) {
 		out.Steps = append(out.Steps, StepResult{
 			Name:    StepRecord,
 			Status:  StepStatusSkipped,
-			Summary: "Behavioral test cases already recorded",
+			Summary: fmt.Sprintf("Behavioral test cases already recorded (%d verified)", caseCount),
 		})
 	} else {
-		caseCount, err := uc.port.EnsureCases(ctx, absDir, in.UnitID, fn)
-		if err != nil {
-			out.Status = PipelineStatusFailed
-			out.Steps = append(out.Steps, StepResult{
-				Name:    StepRecord,
-				Status:  StepStatusFailed,
-				Summary: fmt.Sprintf("Failed to record behavioral cases: %v", err),
-			})
-			return out, fmt.Errorf("recording cases failed: %w", err)
-		}
 		if unit.State == adapterkit.StatePlanned {
-			unit.State = adapterkit.StateRecorded
+			if err := transition(StepRecord, adapterkit.StateRecorded, state.TransitionOptions{}); err != nil {
+				return out, err
+			}
 		}
 		markStepDone(StepRecord, fmt.Sprintf("Verified %d behavioral test cases", caseCount), []string{
-			filepath.Join(".gograft", "cases", in.UnitID+".jsonl"),
+			filepath.Join(".gograft", "cases", filepath.FromSlash(in.UnitID)+".jsonl"),
 		})
-		_ = uc.port.SaveUnit(absDir, unit)
+		if err := savePipeline(); err != nil {
+			return out, err
+		}
 	}
 
 	// ---------------------------------------------------------
@@ -162,19 +204,17 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	} else {
 		generated, err := uc.port.ScaffoldBridge(ctx, absDir, in.UnitID, fn)
 		if err != nil {
-			out.Status = PipelineStatusFailed
-			out.Steps = append(out.Steps, StepResult{
-				Name:    StepBridge,
-				Status:  StepStatusFailed,
-				Summary: fmt.Sprintf("Bridge generation failed: %v", err),
-			})
-			return out, fmt.Errorf("bridge scaffold failed: %w", err)
+			return stepFailure(StepBridge, "bridge scaffold", "", err)
 		}
 		if unit.State == adapterkit.StateRecorded {
-			unit.State = adapterkit.StateReady
+			if err := transition(StepBridge, adapterkit.StateReady, state.TransitionOptions{}); err != nil {
+				return out, err
+			}
 		}
 		markStepDone(StepBridge, fmt.Sprintf("Scaffolded %d bridge files (sidecar + wrappers)", len(generated)), generated)
-		_ = uc.port.SaveUnit(absDir, unit)
+		if err := savePipeline(); err != nil {
+			return out, err
+		}
 	}
 
 	// ---------------------------------------------------------
@@ -183,13 +223,7 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	out.CurrentStep = StepImplement
 	implemented, checkSummary, err := uc.port.CheckImplementation(ctx, absDir, in.UnitID)
 	if err != nil {
-		out.Status = PipelineStatusFailed
-		out.Steps = append(out.Steps, StepResult{
-			Name:    StepImplement,
-			Status:  StepStatusFailed,
-			Summary: err.Error(),
-		})
-		return out, err
+		return stepFailure(StepImplement, "implementation check", checkSummary, err)
 	}
 
 	if !implemented {
@@ -201,116 +235,81 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 			Summary: checkSummary,
 		})
 		out.HumanActionRequired = fmt.Sprintf("Implement Go port in bridges/%s/handlers_impl.go, then rerun 'gograft go --unit %s'", in.UnitID, in.UnitID)
-		_ = uc.port.SaveUnit(absDir, unit)
+		if err := savePipeline(); err != nil {
+			return out, err
+		}
 		return out, nil
 	}
 
-	unit.State = adapterkit.StateInProgress
-	markStepDone(StepImplement, checkSummary, []string{
-		filepath.Join("bridges", in.UnitID, "handlers_impl.go"),
+	out.Steps = append(out.Steps, StepResult{
+		Name:      StepImplement,
+		Status:    StepStatusCompleted,
+		Summary:   checkSummary,
+		Artifacts: []string{filepath.Join("bridges", filepath.FromSlash(in.UnitID), "handlers_impl.go")},
 	})
-	_ = uc.port.SaveUnit(absDir, unit)
 
 	// ---------------------------------------------------------
 	// Step 5: Replay and Diff
 	// ---------------------------------------------------------
 	out.CurrentStep = StepReplayDiff
-	if isStepDone(StepReplayDiff) {
-		out.Steps = append(out.Steps, StepResult{
-			Name:    StepReplayDiff,
-			Status:  StepStatusSkipped,
-			Summary: "Replay and diff verification already passed",
-		})
-	} else {
-		pass, diffSummary, err := uc.port.ReplayAndDiff(ctx, absDir, in.UnitID)
-		if err != nil || !pass {
-			out.Status = PipelineStatusFailed
-			out.Steps = append(out.Steps, StepResult{
-				Name:    StepReplayDiff,
-				Status:  StepStatusFailed,
-				Summary: fmt.Sprintf("Diff check failed: %s (err: %v)", diffSummary, err),
-			})
-			return out, fmt.Errorf("replay and diff failed: %s", diffSummary)
-		}
-		markStepDone(StepReplayDiff, diffSummary, nil)
-		_ = uc.port.SaveUnit(absDir, unit)
+	pass, diffSummary, err := uc.port.ReplayAndDiff(ctx, absDir, in.UnitID)
+	if err != nil || !pass {
+		return stepFailure(StepReplayDiff, "replay and diff", diffSummary, err)
 	}
+	out.Steps = append(out.Steps, StepResult{
+		Name:    StepReplayDiff,
+		Status:  StepStatusCompleted,
+		Summary: diffSummary,
+	})
 
 	// ---------------------------------------------------------
 	// Step 6: Fuzz and Bench
 	// ---------------------------------------------------------
 	out.CurrentStep = StepFuzzBench
-	if isStepDone(StepFuzzBench) {
-		out.Steps = append(out.Steps, StepResult{
-			Name:    StepFuzzBench,
-			Status:  StepStatusSkipped,
-			Summary: "Differential fuzzing and benchmarks already passed",
-		})
-	} else {
-		pass, fbSummary, err := uc.port.FuzzAndBench(ctx, absDir, in.UnitID)
-		if err != nil || !pass {
-			out.Status = PipelineStatusFailed
-			out.Steps = append(out.Steps, StepResult{
-				Name:    StepFuzzBench,
-				Status:  StepStatusFailed,
-				Summary: fmt.Sprintf("Fuzz/bench failed: %s (err: %v)", fbSummary, err),
-			})
-			return out, fmt.Errorf("fuzz/bench failed: %s", fbSummary)
-		}
-		markStepDone(StepFuzzBench, fbSummary, nil)
-		_ = uc.port.SaveUnit(absDir, unit)
+	pass, fbSummary, err := uc.port.FuzzAndBench(ctx, absDir, in.UnitID)
+	if err != nil || !pass {
+		return stepFailure(StepFuzzBench, "fuzz/bench", fbSummary, err)
 	}
+	out.Steps = append(out.Steps, StepResult{
+		Name:    StepFuzzBench,
+		Status:  StepStatusCompleted,
+		Summary: fbSummary,
+	})
 
 	// ---------------------------------------------------------
 	// Step 7: Quality Gate
 	// ---------------------------------------------------------
 	out.CurrentStep = StepGate
-	if isStepDone(StepGate) {
-		out.Steps = append(out.Steps, StepResult{
-			Name:    StepGate,
-			Status:  StepStatusSkipped,
-			Summary: "Quality Gate checks already passed",
-		})
-	} else {
-		pass, gateSummary, err := uc.port.RunGate(ctx, absDir, in.UnitID)
-		if err != nil || !pass {
-			out.Status = PipelineStatusFailed
-			out.Steps = append(out.Steps, StepResult{
-				Name:    StepGate,
-				Status:  StepStatusFailed,
-				Summary: fmt.Sprintf("Quality Gate failed: %s (err: %v)", gateSummary, err),
-			})
-			return out, fmt.Errorf("gate failed: %s", gateSummary)
-		}
-		unit.State = adapterkit.StateVerified
-		markStepDone(StepGate, gateSummary, nil)
-		_ = uc.port.SaveUnit(absDir, unit)
+	pass, gateSummary, err := uc.port.RunGate(ctx, absDir, in.UnitID)
+	if err != nil || !pass {
+		return stepFailure(StepGate, "gate", gateSummary, err)
 	}
+	if unit.State != adapterkit.StateVerified && unit.State != adapterkit.StateShadow {
+		return stepFailure(StepGate, "gate", fmt.Sprintf("unit %q is in state %q; run 'gograft gate --unit %s' and 'gograft verify --unit %s' to record commit-tied evidence", in.UnitID, unit.State, in.UnitID, in.UnitID), nil)
+	}
+	out.Steps = append(out.Steps, StepResult{
+		Name:    StepGate,
+		Status:  StepStatusCompleted,
+		Summary: gateSummary,
+	})
 
 	// ---------------------------------------------------------
 	// Step 8: Shadow Mode
 	// ---------------------------------------------------------
 	out.CurrentStep = StepShadow
-	if isStepDone(StepShadow) {
-		out.Steps = append(out.Steps, StepResult{
-			Name:    StepShadow,
-			Status:  StepStatusSkipped,
-			Summary: "Shadow mode bridge already active",
-		})
-	} else {
-		if err := uc.port.EnableShadow(ctx, absDir, in.UnitID); err != nil {
-			out.Status = PipelineStatusFailed
-			out.Steps = append(out.Steps, StepResult{
-				Name:    StepShadow,
-				Status:  StepStatusFailed,
-				Summary: fmt.Sprintf("Failed to enable shadow mode: %v", err),
-			})
-			return out, fmt.Errorf("shadow activation failed: %w", err)
-		}
-		unit.State = adapterkit.StateShadow
-		markStepDone(StepShadow, "Shadow mode enabled in bridge mode (idempotent traffic)", nil)
-		_ = uc.port.SaveUnit(absDir, unit)
+	if err := uc.port.EnableShadow(ctx, absDir, in.UnitID); err != nil {
+		return stepFailure(StepShadow, "shadow activation", "", err)
 	}
+	if unit.State == adapterkit.StateVerified {
+		if err := transition(StepShadow, adapterkit.StateShadow, state.TransitionOptions{}); err != nil {
+			return out, err
+		}
+	}
+	out.Steps = append(out.Steps, StepResult{
+		Name:    StepShadow,
+		Status:  StepStatusCompleted,
+		Summary: "Shadow mode enabled in bridge mode (idempotent traffic)",
+	})
 
 	// ---------------------------------------------------------
 	// Step 9: Human Boundary Stop (Rule R-1)

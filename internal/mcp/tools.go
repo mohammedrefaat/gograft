@@ -1468,7 +1468,14 @@ func (s *Server) handleHotpath(ctx context.Context, args json.RawMessage) (*Tool
 		Force:    input.Force,
 		Dir:      dir,
 	})
-	if err != nil && out == nil {
+	if err != nil {
+		if out != nil {
+			data, _ := json.Marshal(out)
+			return &ToolCallResult{
+				IsError: true,
+				Content: []ContentItem{{Type: "text", Text: fmt.Sprintf("hotpath pipeline failed: %v\n%s", err, string(data))}},
+			}, nil
+		}
 		return nil, fmt.Errorf("hotpath pipeline failed: %w", err)
 	}
 
