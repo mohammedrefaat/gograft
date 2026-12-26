@@ -319,6 +319,9 @@ func TestM7_ExitGate_FullLiftOperation_ZeroFallback(t *testing.T) {
 		Actor:         "lead-maintainer",
 		OriginalPaths: []string{"legacy"},
 		SkipBuild:     true,
+		ReplayRunner: func(ctx context.Context, copyDir string, units []*adapterkit.Unit) error {
+			return nil
+		},
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

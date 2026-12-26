@@ -1,16 +1,15 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
@@ -105,15 +104,8 @@ func runApprove(global *GlobalFlags, args []string, stdout, stderr io.Writer) er
 }
 
 func resolveGitHEAD(ctx context.Context, dir string) (string, bool) {
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
-	cmd.Dir = dir
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return "", false
-	}
-	sha := strings.TrimSpace(out.String())
-	if !validCommitSHARegex.MatchString(sha) {
+	sha, err := gitutil.ResolveCommitSHA(ctx, dir)
+	if err != nil {
 		return "", false
 	}
 	return sha, true

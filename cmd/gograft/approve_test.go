@@ -50,7 +50,7 @@ func newApproveEvidence(unitID string, profile adapterkit.EvidenceProfile, commi
 	}
 }
 
-func initTestGitRepo(t *testing.T, dir string) string {
+func initEmptyTestGitRepo(t *testing.T, dir string) string {
 	t.Helper()
 	runGit := func(args ...string) string {
 		cmd := exec.Command("git", args...)
@@ -233,7 +233,7 @@ func TestCLI_Approve_EvidenceValidation(t *testing.T) {
 			dir := t.TempDir()
 			headSHA := approveTestCommitSHA
 			if tc.useGitRepo {
-				headSHA = initTestGitRepo(t, dir)
+				headSHA = initEmptyTestGitRepo(t, dir)
 			}
 
 			store, err := state.InitializeWorkspace(dir, "approve-test", "go")

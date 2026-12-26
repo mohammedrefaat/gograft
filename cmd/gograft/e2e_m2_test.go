@@ -229,7 +229,7 @@ func main() {
 
 	stdout.Reset()
 	stderr.Reset()
-	err = runCLI([]string{"lift", "--unit=calc", "--dir=" + tempDir, "--skip-build"}, &stdout, &stderr)
+	err = runCLI([]string{"lift", "--unit=calc", "--target=" + portedBin, "--mode=structural_json", "--dir=" + tempDir, "--skip-build"}, &stdout, &stderr)
 	assert.Error(t, err, "lift must refuse when fallback count > 0")
 	assert.Contains(t, stderr.String(), "non-zero fallback count")
 
@@ -243,7 +243,7 @@ func main() {
 
 	stdout.Reset()
 	stderr.Reset()
-	err = runCLI([]string{"lift", "--unit=calc", "--dir=" + tempDir, "--skip-build"}, &stdout, &stderr)
+	err = runCLI([]string{"lift", "--unit=calc", "--target=" + portedBin, "--mode=structural_json", "--dir=" + tempDir, "--skip-build"}, &stdout, &stderr)
 	require.NoError(t, err, "lift failed: %s\n%s", stderr.String(), stdout.String())
 	assert.Contains(t, stdout.String(), "SUCCESS: Lift complete!")
 
@@ -459,7 +459,7 @@ func TestE2E_M2_HTTPStranglerLifecycle(t *testing.T) {
 	// 11. Execute 'gograft lift': confirms zero fallbacks, removes legacy files, and marks Completed
 	stdout.Reset()
 	stderr.Reset()
-	err = runCLI([]string{"lift", "--unit=users", "--dir=" + tempDir, "--skip-build"}, &stdout, &stderr)
+	err = runCLI([]string{"lift", "--unit=users", "--target=" + portedServer.URL, "--mode=structural_json", "--dir=" + tempDir, "--skip-build"}, &stdout, &stderr)
 	require.NoError(t, err, "lift failed: %s\n%s", stderr.String(), stdout.String())
 	assert.Contains(t, stdout.String(), "SUCCESS: Lift complete!")
 

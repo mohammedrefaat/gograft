@@ -3,11 +3,13 @@ package gate_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/mohammedrefaat/gograft/internal/app/gate"
 	internalgate "github.com/mohammedrefaat/gograft/internal/gate"
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 	"github.com/mohammedrefaat/gograft/schemas"
@@ -220,4 +222,36 @@ func TestDefaultGatePort_ZeroCasesFails(t *testing.T) {
 	assert.Equal(t, internalgate.CheckReplay, report.Checks[0].Name)
 	assert.Equal(t, internalgate.StatusFail, report.Checks[0].Status)
 	assert.Contains(t, report.Checks[0].Output, "no test cases recorded")
+}
+
+func TestGate_RejectsInvalidOrZeroCommitSHA(t *testing.T) {
+	tests := []struct {
+		name string
+		sha  string
+		err  error
+	}{
+		{name: "error resolving HEAD", err: fmt.Errorf("not a git repository")},
+		{name: "empty SHA", sha: ""},
+		{name: "all-zero sentinel SHA", sha: gitutil.ZeroCommitSHA},
+		{name: "short SHA", sha: "deadbeef"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := &fakeGatePort{
+				getCommitSHAFunc: func(ctx context.Context, dir string) (string, error) {
+					return tt.sha, tt.err
+				},
+			}
+			uc := gate.New(port)
+
+			out, err := uc.Run(context.Background(), gate.Input{
+				UnitID:  "unit-core",
+				Profile: "replay",
+			})
+			require.Error(t, err)
+			assert.Nil(t, out)
+			assert.Nil(t, port.savedEvidence)
+		})
+	}
 }
