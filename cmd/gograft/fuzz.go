@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/mohammedrefaat/gograft/internal/app/fuzz"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 )
 
 func runFuzz(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
@@ -28,8 +30,8 @@ Flags:
   --runs, -r <N>         Maximum fuzzing runs/iterations (default: 100)
   --seed <int64>         Random seed for deterministic fuzz mutations
   --max-input-bytes <N>  Maximum mutated payload size in bytes (default: 4096)
-  --promote-findings     Append discovered divergences to .gograft/cases/<unit>.jsonl
-  --target <url|bin>     Target executable or service base URL (optional)
+  --promote-findings     Disabled until P1.3 (differential fuzzing against original not yet implemented)
+  --target <url|bin>     Target executable or service base URL (required)
   --dir, -d <path>       Path to workspace repository root (default: '.')
   --json                 Output fuzz report as JSON
   --help, -h             Show this help message
@@ -55,9 +57,9 @@ Exit Codes:
 
 	maxBytes := fs.Int("max-input-bytes", 4096, "Maximum mutated input payload size in bytes")
 
-	promoteFindings := fs.Bool("promote-findings", false, "Append discovered divergences to corpus")
+	promoteFindings := fs.Bool("promote-findings", false, "Disabled until P1.3 (differential fuzzing against original not yet implemented)")
 
-	target := fs.String("target", "", "Target executable or service base URL")
+	target := fs.String("target", "", "Target executable or service base URL (required)")
 
 	dirFlag := fs.String("dir", ".", "Path to workspace repository root")
 	fs.StringVar(dirFlag, "d", ".", "Path to workspace repository root (shorthand)")
@@ -79,6 +81,12 @@ Exit Codes:
 
 	if *unitID == "" {
 		return exitErrorf(ExitCodeUsage, "flag --unit (-u) is required")
+	}
+	if *promoteFindings {
+		return exitErrorf(ExitCodeUsage, "%s", fuzz.ErrPromoteFindingsDisabled)
+	}
+	if strings.TrimSpace(*target) == "" {
+		return exitErrorf(ExitCodeUsage, "flag --target is required")
 	}
 
 	absDir, err := filepath.Abs(*dirFlag)
@@ -104,15 +112,29 @@ Exit Codes:
 	}
 
 	var buf bytes.Buffer
+	// TODO(p0-redaction): replace with shared redacting writer once merged.
+	red := redactor.New()
 	if *jsonOutput {
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return exitErrorf(ExitCodeInternal, "failed to serialize json output: %w", err)
 		}
-		buf.Write(data)
+		redacted, _, err := red.RedactJSON(data)
+		if err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact json output: %w", err)
+		}
+		if err := json.Indent(&buf, redacted, "", "  "); err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to format redacted json output: %w", err)
+		}
 		buf.WriteString("\n")
 	} else {
-		formatFuzzTable(&buf, out)
+		var raw bytes.Buffer
+		formatFuzzTable(&raw, out)
+		redacted, _, err := red.RedactString(raw.String())
+		if err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact fuzz output: %w", err)
+		}
+		buf.WriteString(redacted)
 	}
 
 	_, _ = io.Copy(stdout, &buf)
@@ -133,7 +155,7 @@ func formatFuzzTable(w io.Writer, out *fuzz.Output) {
 	if out.Passed {
 		fmt.Fprintf(w, "Status:            PASS\n")
 	} else {
-		fmt.Fprintf(w, "Status:            FAIL (divergences detected)\n")
+		fmt.Fprintf(w, "Status:            FAIL (%s)\n", out.Summary)
 	}
 
 	if out.DivergencesCount > 0 {

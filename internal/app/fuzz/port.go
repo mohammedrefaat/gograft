@@ -2,19 +2,24 @@ package fuzz
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 
 	cliadapter "github.com/mohammedrefaat/gograft/adapters/application/cli"
 	httpadapter "github.com/mohammedrefaat/gograft/adapters/application/http"
 	"github.com/mohammedrefaat/gograft/internal/comparator"
-	"github.com/mohammedrefaat/gograft/internal/state"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
@@ -33,6 +38,8 @@ type FuzzExecutionRequest struct {
 // FuzzExecutionResult contains the outcomes of executing fuzzed cases across legacy and modern targets.
 type FuzzExecutionResult struct {
 	TotalRuns        int
+	Comparisons      int
+	ErrorCount       int
 	DivergencesCount int
 	Divergences      []DivergenceRecord
 	DivergentCases   []*adapterkit.Case
@@ -118,13 +125,21 @@ func (p *DefaultFuzzPort) ExecuteFuzz(ctx context.Context, req FuzzExecutionRequ
 	if err != nil {
 		return nil, err
 	}
-	if targetDriver != nil {
-		defer targetDriver.Close()
+	if targetDriver == nil {
+		return nil, fmt.Errorf("target is required for fuzzing (use --target)")
+	}
+	defer targetDriver.Close()
+
+	compMode := comparator.ModeExact
+	if strings.HasPrefix(strings.TrimSpace(req.Target), "http://") || strings.HasPrefix(strings.TrimSpace(req.Target), "https://") {
+		compMode = comparator.ModeHTTPContract
 	}
 
 	var divergences []DivergenceRecord
 	var divergentCases []*adapterkit.Case
 	totalRuns := 0
+	comparisons := 0
+	errorCount := 0
 
 	runsLimit := req.Runs
 	if runsLimit <= 0 && req.Time <= 0 {
@@ -162,24 +177,51 @@ func (p *DefaultFuzzPort) ExecuteFuzz(ctx context.Context, req FuzzExecutionRequ
 			ExpectedOutput: baseSeed.ExpectedOutput,
 		}
 
-		if targetDriver != nil {
-			modernOutput, err := targetDriver.ExecuteCase(ctx, testCase)
-			if err != nil {
-				continue
-			}
+		modernOutput, err := targetDriver.ExecuteCase(ctx, testCase)
+		if err != nil {
+			errorCount++
+			divergences = append(divergences, DivergenceRecord{
+				CaseID:       testCase.CaseID,
+				Input:        mutatedInput,
+				LegacyOutput: testCase.ExpectedOutput,
+				Diff:         fmt.Sprintf("execution error: %v", err),
+			})
+			continue
+		}
+		if modernOutput == nil {
+			errorCount++
+			divergences = append(divergences, DivergenceRecord{
+				CaseID:       testCase.CaseID,
+				Input:        mutatedInput,
+				LegacyOutput: testCase.ExpectedOutput,
+				Diff:         "execution error: target returned nil output",
+			})
+			continue
+		}
 
-			res, err := comp.CompareCaseOutput(comparator.ModeExact, &testCase.ExpectedOutput, modernOutput)
-			if err == nil && !res.Passed {
-				div := DivergenceRecord{
-					CaseID:       testCase.CaseID,
-					Input:        mutatedInput,
-					LegacyOutput: testCase.ExpectedOutput,
-					ModernOutput: *modernOutput,
-					Diff:         res.Mismatches,
-				}
-				divergences = append(divergences, div)
-				divergentCases = append(divergentCases, testCase)
+		res, err := comp.CompareCaseOutput(compMode, &testCase.ExpectedOutput, modernOutput)
+		if err != nil {
+			errorCount++
+			divergences = append(divergences, DivergenceRecord{
+				CaseID:       testCase.CaseID,
+				Input:        mutatedInput,
+				LegacyOutput: testCase.ExpectedOutput,
+				ModernOutput: *modernOutput,
+				Diff:         fmt.Sprintf("comparison error: %v", err),
+			})
+			continue
+		}
+		comparisons++
+		if !res.Passed {
+			div := DivergenceRecord{
+				CaseID:       testCase.CaseID,
+				Input:        mutatedInput,
+				LegacyOutput: testCase.ExpectedOutput,
+				ModernOutput: *modernOutput,
+				Diff:         res.Mismatches,
 			}
+			divergences = append(divergences, div)
+			divergentCases = append(divergentCases, testCase)
 		}
 	}
 
@@ -187,27 +229,79 @@ Done:
 	if divergences == nil {
 		divergences = []DivergenceRecord{}
 	}
+	// Rule 2: sort divergences deterministically by case_id.
+	sort.Slice(divergences, func(i, j int) bool {
+		return divergences[i].CaseID < divergences[j].CaseID
+	})
 
 	return &FuzzExecutionResult{
 		TotalRuns:        totalRuns,
+		Comparisons:      comparisons,
+		ErrorCount:       errorCount,
 		DivergencesCount: len(divergences),
 		Divergences:      divergences,
 		DivergentCases:   divergentCases,
 	}, nil
 }
 
-func (p *DefaultFuzzPort) resolveDriver(dir, unitID, target string) (adapterkit.Replay, error) {
-	if target == "" {
-		// Look up unit target metadata from store
-		store := state.NewStore(dir)
-		if u, err := store.GetUnit(unitID); err == nil && u.Metadata != nil {
-			if t, ok := u.Metadata["target"].(string); ok && t != "" {
-				target = t
+func validateTarget(target string) error {
+	if strings.TrimSpace(target) == "" {
+		return fmt.Errorf("target is required for fuzzing (use --target)")
+	}
+	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+		u, err := url.Parse(target)
+		if err != nil || u.Host == "" {
+			return fmt.Errorf("invalid target URL %q", target)
+		}
+		return nil
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		// Only search PATH for bare command names without separators.
+		if filepath.Base(target) == target {
+			if _, lookErr := exec.LookPath(target); lookErr == nil {
+				return nil
 			}
 		}
+		return fmt.Errorf("target %q does not exist or is not executable: %w", target, err)
 	}
-	if target == "" {
-		return nil, nil
+	if info.IsDir() {
+		return fmt.Errorf("target %q is a directory, not an executable", target)
+	}
+	if runtime.GOOS == "windows" {
+		if !hasWindowsExecutableExt(target) {
+			return fmt.Errorf("target %q is not executable", target)
+		}
+		if _, lookErr := exec.LookPath(target); lookErr != nil {
+			return fmt.Errorf("target %q is not executable: %w", target, lookErr)
+		}
+	} else if info.Mode()&0o111 == 0 {
+		return fmt.Errorf("target %q is not executable", target)
+	}
+	return nil
+}
+
+func hasWindowsExecutableExt(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == "" {
+		return false
+	}
+	pathExt := os.Getenv("PATHEXT")
+	if pathExt == "" {
+		pathExt = ".COM;.EXE;.BAT;.CMD"
+	}
+	for _, allowed := range strings.Split(pathExt, ";") {
+		if ext == strings.ToLower(strings.TrimSpace(allowed)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *DefaultFuzzPort) resolveDriver(dir, unitID, target string) (adapterkit.Replay, error) {
+	target = strings.TrimSpace(target)
+	if err := validateTarget(target); err != nil {
+		return nil, err
 	}
 
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
@@ -307,5 +401,14 @@ func (p *DefaultFuzzPort) SaveReport(ctx context.Context, dir, unitID string, ou
 	if err != nil {
 		return fmt.Errorf("failed to marshal fuzz report: %w", err)
 	}
-	return os.WriteFile(reportPath, data, 0644)
+	// TODO(p0-redaction): replace with shared redacting file writer once merged.
+	redacted, _, err := redactor.New().RedactJSON(data)
+	if err != nil {
+		return fmt.Errorf("failed to redact fuzz report (write aborted): %w", err)
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, redacted, "", "  "); err != nil {
+		return fmt.Errorf("failed to format redacted fuzz report: %w", err)
+	}
+	return os.WriteFile(reportPath, pretty.Bytes(), 0644)
 }

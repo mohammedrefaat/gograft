@@ -115,9 +115,10 @@ Exit Codes:
 		formatDiffOutput(&buf, out)
 	}
 
+	// TODO(p0-redaction): wire shared redacting writer once merged.
 	_, _ = io.Copy(stdout, &buf)
 
-	if !out.Passed || out.Mismatched > 0 {
+	if !out.Passed || out.Mismatched > 0 || len(out.Mismatches) > 0 || out.TotalCases == 0 {
 		return exitErrorf(ExitCodeFail, "%s", out.Summary)
 	}
 
@@ -131,8 +132,12 @@ func formatDiffOutput(w io.Writer, out *diff.Output) {
 	}
 	fmt.Fprintf(w, "Total Cases: %d | Matched: %d | Mismatched: %d\n\n", out.TotalCases, out.Matched, out.Mismatched)
 
-	if out.Mismatched > 0 {
-		fmt.Fprintf(w, "Mismatches Detected (%d):\n", out.Mismatched)
+	if out.Mismatched > 0 || len(out.Mismatches) > 0 {
+		count := out.Mismatched
+		if len(out.Mismatches) > count {
+			count = len(out.Mismatches)
+		}
+		fmt.Fprintf(w, "Mismatches Detected (%d):\n", count)
 		for _, m := range out.Mismatches {
 			fmt.Fprintf(w, "  [FAIL] Case %s: %s\n", m.CaseID, m.Message)
 			for _, d := range m.Diffs {
