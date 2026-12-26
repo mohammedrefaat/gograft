@@ -158,6 +158,21 @@ func validateEvidenceForUnit(unit *adapterkit.Unit, ev *adapterkit.Evidence) err
 	return ValidateEvidenceForUnit(unit, ev)
 }
 
+// validateEvidenceVersion enforces fail-closed schema_version, profile_version, and profile_checks
+// requirements for both 'replay' and 'full' profiles (ADR-008, ADR-010).
+func validateEvidenceVersion(ev *adapterkit.Evidence) error {
+	if ev.SchemaVersion != adapterkit.SchemaVersionV2 {
+		return fmt.Errorf("%w: stale evidence schema_version %q (expected %q); re-run gate", ErrEvidenceProfileUnsatisfied, ev.SchemaVersion, adapterkit.SchemaVersionV2)
+	}
+	if ev.ProfileVersion != adapterkit.CurrentProfileVersion {
+		return fmt.Errorf("%w: stale or missing profile_version %q (expected %q); re-run gate", ErrEvidenceProfileUnsatisfied, ev.ProfileVersion, adapterkit.CurrentProfileVersion)
+	}
+	if len(ev.ProfileChecks) == 0 {
+		return fmt.Errorf("%w: missing profile_checks in v2 evidence; re-run gate", ErrEvidenceProfileUnsatisfied)
+	}
+	return nil
+}
+
 // ValidateEvidenceForUnit validates that ev satisfies the unit's declared evidence profile
 // and current schema/profile version requirements.
 func ValidateEvidenceForUnit(unit *adapterkit.Unit, ev *adapterkit.Evidence) error {
@@ -187,6 +202,9 @@ func ValidateEvidenceForUnit(unit *adapterkit.Unit, ev *adapterkit.Evidence) err
 
 	switch profile {
 	case adapterkit.ProfileReplay:
+		if err := validateEvidenceVersion(ev); err != nil {
+			return err
+		}
 		// Replay profile requires replay check to be pass
 		status, ok := checksMap["replay"]
 		if !ok || status != adapterkit.StatusPass {
@@ -194,21 +212,13 @@ func ValidateEvidenceForUnit(unit *adapterkit.Unit, ev *adapterkit.Evidence) err
 		}
 
 	case adapterkit.ProfileFull:
-		// Fail-closed: reject evidence produced under older schema or profile definitions.
-		if ev.SchemaVersion != adapterkit.SchemaVersionV2 {
-			return fmt.Errorf("%w: stale evidence schema_version %q (expected %q); re-run gate", ErrEvidenceProfileUnsatisfied, ev.SchemaVersion, adapterkit.SchemaVersionV2)
-		}
-		if ev.ProfileVersion != adapterkit.FullProfileVersionV110 {
-			return fmt.Errorf("%w: stale or missing profile_version %q (expected %q); re-run gate", ErrEvidenceProfileUnsatisfied, ev.ProfileVersion, adapterkit.FullProfileVersionV110)
+		if err := validateEvidenceVersion(ev); err != nil {
+			return err
 		}
 
 		// Full profile requires all quality gate checks: toolchain checks (including staticcheck), replay, error_paths, api_compat
 		requiredChecks := []string{"build", "format", "vet", "staticcheck", "race", "replay", "error_paths", "api_compat"}
 
-		// If profile_checks is recorded, verify it contains every currently required check.
-		if len(ev.ProfileChecks) == 0 {
-			return fmt.Errorf("%w: missing profile_checks in v2 evidence; re-run gate", ErrEvidenceProfileUnsatisfied)
-		}
 		declaredChecks := make(map[string]bool, len(ev.ProfileChecks))
 		for _, name := range ev.ProfileChecks {
 			declaredChecks[strings.ToLower(name)] = true

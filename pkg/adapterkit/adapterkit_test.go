@@ -324,6 +324,10 @@ func TestV1ConstantsAndSchemas(t *testing.T) {
 	assert.Equal(t, "v1", adapterkit.SchemaVersionV1)
 	assert.Equal(t, "v1alpha1", adapterkit.SchemaVersionV1Alpha1)
 	assert.Equal(t, "v1", adapterkit.DefaultSchemaVersion)
+	assert.Equal(t, "1.1.0", adapterkit.FullProfileVersionV110)
+	assert.Equal(t, "1.2.0", adapterkit.ProfileVersionV120)
+	assert.Equal(t, adapterkit.ProfileVersionV120, adapterkit.CurrentProfileVersion)
+	assert.NotEqual(t, adapterkit.FullProfileVersionV110, adapterkit.CurrentProfileVersion)
 
 	// Check stable v1 schema IDs
 	assert.Contains(t, adapterkit.SchemaIDManifestV1, "/v1/manifest.schema.json")

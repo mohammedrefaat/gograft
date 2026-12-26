@@ -29,7 +29,7 @@ func TestFullProfileVulnerabilityAliases(t *testing.T) {
 			}
 			ok, reason := isEvidenceValidForProfile(&adapterkit.Evidence{
 				SchemaVersion:  adapterkit.SchemaVersionV2,
-				ProfileVersion: adapterkit.FullProfileVersionV110,
+				ProfileVersion: adapterkit.CurrentProfileVersion,
 				ProfileChecks:  profileChecks,
 				Checks:         checks,
 			}, adapterkit.ProfileFull)
@@ -38,25 +38,90 @@ func TestFullProfileVulnerabilityAliases(t *testing.T) {
 	}
 }
 
-func TestFullProfileRejectsStaleMetadata(t *testing.T) {
-	checks := []adapterkit.GateCheck{{Name: "govulncheck", Status: adapterkit.StatusPass}}
+func TestProfileVersionEnforcement(t *testing.T) {
+	fullChecks := []adapterkit.GateCheck{{Name: "govulncheck", Status: adapterkit.StatusPass}}
 	for _, name := range []string{"build", "format", "vet", "staticcheck", "race", "replay", "error_paths", "api_compat"} {
-		checks = append(checks, adapterkit.GateCheck{Name: name, Status: adapterkit.StatusPass})
+		fullChecks = append(fullChecks, adapterkit.GateCheck{Name: name, Status: adapterkit.StatusPass})
 	}
-	profileChecks := []string{"build", "format", "vet", "staticcheck", "race", "govulncheck", "replay", "error_paths", "api_compat"}
+	fullProfileChecks := []string{"build", "format", "vet", "staticcheck", "race", "govulncheck", "replay", "error_paths", "api_compat"}
+	replayChecks := []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusPass}}
 
-	ok, _ := isEvidenceValidForProfile(&adapterkit.Evidence{
-		SchemaVersion:  adapterkit.SchemaVersionV1,
-		ProfileVersion: adapterkit.FullProfileVersionV110,
-		ProfileChecks:  profileChecks,
-		Checks:         checks,
-	}, adapterkit.ProfileFull)
-	assert.False(t, ok, "stale v1 schema must be rejected")
+	tests := []struct {
+		name           string
+		schemaVersion  string
+		profileVersion string
+		emptyChecks    bool
+		wantOK         bool
+		wantSubstr     string
+	}{
+		{
+			name:           "rejects legacy 1.1.0 profile_version",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: adapterkit.FullProfileVersionV110,
+			wantOK:         false,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "rejects missing profile_version",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: "",
+			wantOK:         false,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "rejects missing profile_checks",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			emptyChecks:    true,
+			wantOK:         false,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "rejects stale v1 schema",
+			schemaVersion:  adapterkit.SchemaVersionV1,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			wantOK:         false,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "rejects stale v1alpha1 schema",
+			schemaVersion:  adapterkit.SchemaVersionV1Alpha1,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			wantOK:         false,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "accepts current profile_version and v2 schema",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			wantOK:         true,
+		},
+	}
 
-	ok, _ = isEvidenceValidForProfile(&adapterkit.Evidence{
-		SchemaVersion: adapterkit.SchemaVersionV2,
-		ProfileChecks: profileChecks,
-		Checks:        checks,
-	}, adapterkit.ProfileFull)
-	assert.False(t, ok, "missing profile_version must be rejected")
+	for _, profile := range []adapterkit.EvidenceProfile{adapterkit.ProfileReplay, adapterkit.ProfileFull} {
+		for _, tc := range tests {
+			t.Run(string(profile)+"/"+tc.name, func(t *testing.T) {
+				ev := &adapterkit.Evidence{
+					SchemaVersion:  tc.schemaVersion,
+					ProfileVersion: tc.profileVersion,
+					Profile:        profile,
+				}
+				if profile == adapterkit.ProfileFull {
+					ev.ProfileChecks = fullProfileChecks
+					ev.Checks = fullChecks
+				} else {
+					ev.ProfileChecks = []string{"replay"}
+					ev.Checks = replayChecks
+				}
+				if tc.emptyChecks {
+					ev.ProfileChecks = nil
+				}
+				ok, reason := isEvidenceValidForProfile(ev, profile)
+				assert.Equal(t, tc.wantOK, ok, reason)
+				if !tc.wantOK {
+					assert.Contains(t, reason, tc.wantSubstr)
+				}
+			})
+		}
+	}
 }

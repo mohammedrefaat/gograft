@@ -234,7 +234,9 @@ func (e *Engine) preflightChecks(ctx context.Context, wsRoot string, store *stat
 		}
 
 		if !validEvidenceFound {
-			if commitSHA != "" {
+			if commitSHA != "" && len(evidenceIssues) > 0 {
+				blockers = append(blockers, fmt.Sprintf("unit %s is missing valid evidence for commit %s (profile %s): %s", unit.ID, commitSHA, profile, strings.Join(evidenceIssues, "; ")))
+			} else if commitSHA != "" {
 				blockers = append(blockers, fmt.Sprintf("unit %s is missing valid evidence for commit %s (profile %s)", unit.ID, commitSHA, profile))
 			} else if len(evidenceIssues) > 0 {
 				blockers = append(blockers, fmt.Sprintf("unit %s evidence unsatisfied: %s", unit.ID, strings.Join(evidenceIssues, "; ")))
@@ -368,6 +370,17 @@ func isEvidenceValidForProfile(ev *adapterkit.Evidence, profile adapterkit.Evide
 		checksMap[strings.ToLower(c.Name)] = c.Status
 	}
 
+	// Fail-closed: reject evidence produced under older schema or profile definitions for all profiles (ADR-008, ADR-010).
+	if ev.SchemaVersion != adapterkit.SchemaVersionV2 {
+		return false, fmt.Sprintf("stale evidence schema_version %q (expected %q); re-run gate", ev.SchemaVersion, adapterkit.SchemaVersionV2)
+	}
+	if ev.ProfileVersion != adapterkit.CurrentProfileVersion {
+		return false, fmt.Sprintf("stale or missing profile_version %q (expected %q); re-run gate", ev.ProfileVersion, adapterkit.CurrentProfileVersion)
+	}
+	if len(ev.ProfileChecks) == 0 {
+		return false, "missing profile_checks in v2 evidence; re-run gate"
+	}
+
 	switch profile {
 	case adapterkit.ProfileReplay:
 		status, ok := checksMap["replay"]
@@ -375,15 +388,6 @@ func isEvidenceValidForProfile(ev *adapterkit.Evidence, profile adapterkit.Evide
 			return false, "profile 'replay' requires check 'replay' with pass status"
 		}
 	case adapterkit.ProfileFull:
-		if ev.SchemaVersion != adapterkit.SchemaVersionV2 {
-			return false, fmt.Sprintf("stale evidence schema_version %q (expected %q); re-run gate", ev.SchemaVersion, adapterkit.SchemaVersionV2)
-		}
-		if ev.ProfileVersion != adapterkit.FullProfileVersionV110 {
-			return false, fmt.Sprintf("stale or missing profile_version %q (expected %q); re-run gate", ev.ProfileVersion, adapterkit.FullProfileVersionV110)
-		}
-		if len(ev.ProfileChecks) == 0 {
-			return false, "missing profile_checks in v2 evidence; re-run gate"
-		}
 
 		requiredChecks := []string{"build", "format", "vet", "staticcheck", "race", "replay", "error_paths", "api_compat"}
 		declaredChecks := make(map[string]bool, len(ev.ProfileChecks))

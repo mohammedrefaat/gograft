@@ -36,7 +36,7 @@ func newValidFullEvidence(id, unitID, commitSHA string, checks []adapterkit.Gate
 		UnitID:          unitID,
 		CommitSHA:       commitSHA,
 		Profile:         adapterkit.ProfileFull,
-		ProfileVersion:  adapterkit.FullProfileVersionV110,
+		ProfileVersion:  adapterkit.CurrentProfileVersion,
 		ProfileChecks:   fullProfileCheckNames(),
 		VerifiedAt:      time.Now().UTC().Format(time.RFC3339),
 		VerifiedBy:      "agent-test",
@@ -249,7 +249,7 @@ func TestFullProfile_GuardsAndEvidence(t *testing.T) {
 		assert.Equal(t, validCommitSHA, retrievedByCommit.CommitSHA)
 		assert.Equal(t, adapterkit.ProfileFull, retrievedByCommit.Profile)
 		assert.Equal(t, adapterkit.SchemaVersionV2, retrievedByCommit.SchemaVersion)
-		assert.Equal(t, adapterkit.FullProfileVersionV110, retrievedByCommit.ProfileVersion)
+		assert.Equal(t, adapterkit.CurrentProfileVersion, retrievedByCommit.ProfileVersion)
 
 		// Verify latest evidence lookup
 		latest, err := store.GetLatestEvidenceForUnit("unit-core")
@@ -291,12 +291,17 @@ func TestFullProfile_GuardsAndEvidence(t *testing.T) {
 			{
 				name:   "missing profile_version",
 				mutate: func(ev *adapterkit.Evidence) { ev.ProfileVersion = "" },
-				errSub: "stale or missing profile_version",
+				errSub: "re-run gate",
+			},
+			{
+				name:   "legacy 1.1.0 profile_version",
+				mutate: func(ev *adapterkit.Evidence) { ev.ProfileVersion = adapterkit.FullProfileVersionV110 },
+				errSub: "re-run gate",
 			},
 			{
 				name:   "older profile_version",
 				mutate: func(ev *adapterkit.Evidence) { ev.ProfileVersion = "2.0.0" },
-				errSub: "stale or missing profile_version",
+				errSub: "re-run gate",
 			},
 			{
 				name:   "missing profile_checks",
@@ -358,10 +363,13 @@ func TestFullProfile_GuardsAndEvidence(t *testing.T) {
 		require.NoError(t, err)
 
 		replayEvidence := &adapterkit.Evidence{
+			SchemaVersion:   adapterkit.SchemaVersionV2,
 			EvidenceID:      "evi-replay-001",
 			UnitID:          "unit-replay-only",
 			CommitSHA:       validCommitSHA,
 			Profile:         adapterkit.ProfileReplay,
+			ProfileVersion:  adapterkit.CurrentProfileVersion,
+			ProfileChecks:   []string{"replay"},
 			VerifiedAt:      time.Now().UTC().Format(time.RFC3339),
 			VerifiedBy:      "worker-replay",
 			Checks:          []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusPass}},
@@ -375,4 +383,111 @@ func TestFullProfile_GuardsAndEvidence(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, adapterkit.StateVerified, u.State)
 	})
+}
+
+func TestValidateEvidenceForUnit_ProfileVersionEnforcement(t *testing.T) {
+	validCommitSHA := "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+
+	profiles := []adapterkit.EvidenceProfile{
+		adapterkit.ProfileReplay,
+		adapterkit.ProfileFull,
+	}
+
+	cases := []struct {
+		name           string
+		schemaVersion  string
+		profileVersion string
+		emptyChecks    bool
+		wantErr        bool
+		wantSubstr     string
+	}{
+		{
+			name:           "rejects legacy 1.1.0 profile_version",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: adapterkit.FullProfileVersionV110,
+			wantErr:        true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "rejects missing profile_version",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: "",
+			wantErr:        true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "rejects missing profile_checks",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			emptyChecks:    true,
+			wantErr:        true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "rejects mismatched profile_version",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: "0.9.0",
+			wantErr:        true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "rejects stale v1 schema_version",
+			schemaVersion:  adapterkit.SchemaVersionV1,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			wantErr:        true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "rejects stale v1alpha1 schema_version",
+			schemaVersion:  adapterkit.SchemaVersionV1Alpha1,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			wantErr:        true,
+			wantSubstr:     "re-run gate",
+		},
+		{
+			name:           "accepts current profile_version and v2 schema",
+			schemaVersion:  adapterkit.SchemaVersionV2,
+			profileVersion: adapterkit.CurrentProfileVersion,
+			wantErr:        false,
+		},
+	}
+
+	for _, profile := range profiles {
+		for _, tc := range cases {
+			t.Run(string(profile)+"/"+tc.name, func(t *testing.T) {
+				unit := &adapterkit.Unit{
+					ID:              "unit-ver-check",
+					EvidenceProfile: profile,
+				}
+				var ev *adapterkit.Evidence
+				if profile == adapterkit.ProfileFull {
+					ev = newValidFullEvidence("evi-ver-check", unit.ID, validCommitSHA, createFullProfileChecks())
+				} else {
+					ev = &adapterkit.Evidence{
+						EvidenceID:      "evi-ver-check",
+						UnitID:          unit.ID,
+						CommitSHA:       validCommitSHA,
+						Profile:         adapterkit.ProfileReplay,
+						ProfileChecks:   []string{"replay"},
+						Checks:          []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusPass}},
+						MismatchesCount: 0,
+					}
+				}
+				ev.SchemaVersion = tc.schemaVersion
+				ev.ProfileVersion = tc.profileVersion
+				if tc.emptyChecks {
+					ev.ProfileChecks = nil
+				}
+
+				err := state.ValidateEvidenceForUnit(unit, ev)
+				if tc.wantErr {
+					require.Error(t, err)
+					assert.ErrorIs(t, err, state.ErrEvidenceProfileUnsatisfied)
+					assert.Contains(t, err.Error(), tc.wantSubstr)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
 }
