@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/replay"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
@@ -74,7 +75,15 @@ func (rc *ReplayChecker) Check(ctx context.Context) (output string, issues []str
 			}
 		}
 		sort.Strings(mismatchIssues)
-		return report.ToMarkdown(), mismatchIssues, false, nil
+		redactedIssues, err := redactor.RedactLines(mismatchIssues)
+		if err != nil {
+			return "", nil, false, fmt.Errorf("failed to redact replay issues: %w", err)
+		}
+		redactedMD, err := redactor.RedactString(report.ToMarkdown())
+		if err != nil {
+			return "", nil, false, fmt.Errorf("failed to redact replay markdown: %w", err)
+		}
+		return redactedMD, redactedIssues, false, nil
 	}
 
 	return fmt.Sprintf("100%% replay matched (%d/%d cases, 0 mismatches)", report.PassedCases, report.TotalCases),

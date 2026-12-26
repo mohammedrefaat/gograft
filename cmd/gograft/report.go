@@ -7,10 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/mohammedrefaat/gograft/internal/app/companion"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 )
 
 func runReport(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
@@ -76,22 +76,43 @@ Exit Codes:
 		return exitErrorf(ExitCodeInternal, "%w", err)
 	}
 
-	var content string
+	var content []byte
 	if format == "json" {
-		data, _ := json.MarshalIndent(out, "", "  ")
-		content = string(data)
+		data, err := json.MarshalIndent(out, "", "  ")
+		if err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to serialize report json: %w", err)
+		}
+		content = data
 	} else {
-		content = out.Markdown
+		content = []byte(out.Markdown)
 	}
 
 	if *outFile != "" {
-		if err := os.WriteFile(*outFile, []byte(content), 0644); err != nil {
-			return exitErrorf(ExitCodeInternal, "failed to write report to %q: %w", *outFile, err)
+		var writeErr error
+		if format == "json" {
+			writeErr = redactor.WriteRedactedJSONFile(*outFile, content, 0644)
+		} else {
+			writeErr = redactor.WriteRedactedFile(*outFile, content, 0644)
+		}
+		if writeErr != nil {
+			return exitErrorf(ExitCodeInternal, "failed to write redacted report to %q: %w", *outFile, writeErr)
 		}
 		fmt.Fprintf(stdout, "Report saved to %s\n", *outFile)
 		return nil
 	}
 
-	fmt.Fprintln(stdout, content)
+	if format == "json" {
+		redacted, err := redactor.RedactJSONBytes(content, "  ")
+		if err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact report json: %w", err)
+		}
+		if _, err := stdout.Write(append(redacted, '\n')); err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to write report json: %w", err)
+		}
+		return nil
+	}
+	if err := redactor.WriteRedactedString(stdout, string(content)+"\n"); err != nil {
+		return exitErrorf(ExitCodeInternal, "failed to redact report output: %w", err)
+	}
 	return nil
 }
