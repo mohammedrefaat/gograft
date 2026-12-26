@@ -111,33 +111,24 @@ Exit Codes:
 		return exitErrorf(ExitCodeInternal, "fuzz error: %w", err)
 	}
 
-	var buf bytes.Buffer
-	// TODO(p0-redaction): replace with shared redacting writer once merged.
-	red := redactor.New()
 	if *jsonOutput {
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return exitErrorf(ExitCodeInternal, "failed to serialize json output: %w", err)
 		}
-		redacted, _, err := red.RedactJSON(data)
+		redacted, err := redactor.RedactJSONBytes(data, "  ")
 		if err != nil {
 			return exitErrorf(ExitCodeInternal, "failed to redact json output: %w", err)
 		}
-		if err := json.Indent(&buf, redacted, "", "  "); err != nil {
-			return exitErrorf(ExitCodeInternal, "failed to format redacted json output: %w", err)
-		}
-		buf.WriteString("\n")
+		_, _ = stdout.Write(redacted)
+		fmt.Fprintln(stdout)
 	} else {
 		var raw bytes.Buffer
 		formatFuzzTable(&raw, out)
-		redacted, _, err := red.RedactString(raw.String())
-		if err != nil {
+		if err := redactor.WriteRedactedString(stdout, raw.String()); err != nil {
 			return exitErrorf(ExitCodeInternal, "failed to redact fuzz output: %w", err)
 		}
-		buf.WriteString(redacted)
 	}
-
-	_, _ = io.Copy(stdout, &buf)
 
 	if !out.Passed || out.DivergencesCount > 0 {
 		return exitErrorf(ExitCodeFail, "%s", out.Summary)

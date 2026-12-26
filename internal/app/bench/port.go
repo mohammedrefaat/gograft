@@ -16,6 +16,7 @@ import (
 
 	cliadapter "github.com/mohammedrefaat/gograft/adapters/application/cli"
 	httpadapter "github.com/mohammedrefaat/gograft/adapters/application/http"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
@@ -327,5 +328,5 @@ func (p *DefaultBenchPort) SaveReport(ctx context.Context, dir, unitID string, o
 	if err != nil {
 		return fmt.Errorf("failed to marshal bench report: %w", err)
 	}
-	return os.WriteFile(reportPath, data, 0644)
+	return redactor.WriteRedactedJSONFile(reportPath, data, 0644)
 }

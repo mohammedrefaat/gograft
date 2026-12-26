@@ -932,7 +932,7 @@ func (s *Server) handleRunGate(ctx context.Context, args json.RawMessage) (*Tool
 			UnitID:          unit.ID,
 			CommitSHA:       commitSHA,
 			Profile:         profile,
-			ProfileVersion:  adapterkit.FullProfileVersionV110,
+			ProfileVersion:  adapterkit.CurrentProfileVersion,
 			ProfileChecks:   profileChecks,
 			VerifiedAt:      time.Now().UTC().Format(time.RFC3339),
 			VerifiedBy:      "mcp-agent",
@@ -1512,17 +1512,28 @@ func (s *Server) handleFuzzBench(ctx context.Context, args json.RawMessage) (*To
 		fuzzOut, err := fuzzUC.Run(ctx, fuzz.Input{
 			UnitID: input.UnitID,
 			Time:   fuzzDur,
+			Target: input.Target,
 			Dir:    dir,
 		})
+		if err != nil {
+			return &ToolCallResult{
+				IsError: true,
+				Content: []ContentItem{{Type: "text", Text: fmt.Sprintf("fuzzing failed: %v", err)}},
+			}, nil
+		}
 		status := "passed"
 		divergences := 0
 		summary := "Differential fuzz testing clean"
-		if err != nil || (fuzzOut != nil && !fuzzOut.Passed) {
-			status = "failed"
-			if fuzzOut != nil {
-				divergences = fuzzOut.DivergencesCount
+		isErr := false
+		if fuzzOut != nil {
+			divergences = fuzzOut.DivergencesCount
+			if fuzzOut.Summary != "" {
+				summary = fuzzOut.Summary
 			}
-			summary = "Differential fuzz testing found mismatches"
+			if !fuzzOut.Passed {
+				status = "failed"
+				isErr = true
+			}
 		}
 		res := map[string]any{
 			"unit_id":          input.UnitID,
@@ -1533,6 +1544,7 @@ func (s *Server) handleFuzzBench(ctx context.Context, args json.RawMessage) (*To
 		}
 		data, _ := json.Marshal(res)
 		return &ToolCallResult{
+			IsError: isErr,
 			Content: []ContentItem{{Type: "text", Text: string(data)}},
 		}, nil
 	} else if input.Mode == "bench" {

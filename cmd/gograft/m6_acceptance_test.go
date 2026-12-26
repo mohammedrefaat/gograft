@@ -351,10 +351,13 @@ func TestM6_ExitGate_StranglerLifecycleToCompleted(t *testing.T) {
 
 	// Step 4: In progress -> Verified (with valid replay evidence)
 	evidence := &adapterkit.Evidence{
+		SchemaVersion:   adapterkit.SchemaVersionV2,
 		EvidenceID:      "ev_cli_001",
 		UnitID:          "cli",
 		CommitSHA:       "0123456789abcdef0123456789abcdef01234567",
 		Profile:         adapterkit.ProfileReplay,
+		ProfileVersion:  adapterkit.CurrentProfileVersion,
+		ProfileChecks:   []string{"replay"},
 		MismatchesCount: 0,
 		Checks: []adapterkit.GateCheck{
 			{Name: "replay", Status: adapterkit.StatusPass},

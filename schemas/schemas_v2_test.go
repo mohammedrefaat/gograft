@@ -1516,7 +1516,7 @@ func TestValidateV2_Evidence(t *testing.T) {
 				"unit_id": "pkg/auth",
 				"commit_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
 				"profile": "full",
-				"profile_version": "1.1.0",
+				"profile_version": "1.2.0",
 				"profile_checks": ["build", "format", "vet", "staticcheck", "race", "govulncheck", "replay", "error_paths", "api_compat"],
 				"verified_at": "2026-11-25T10:00:00Z",
 				"verified_by": "mcp-agent",

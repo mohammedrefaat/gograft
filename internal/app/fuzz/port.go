@@ -2,7 +2,6 @@ package fuzz
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -401,14 +400,5 @@ func (p *DefaultFuzzPort) SaveReport(ctx context.Context, dir, unitID string, ou
 	if err != nil {
 		return fmt.Errorf("failed to marshal fuzz report: %w", err)
 	}
-	// TODO(p0-redaction): replace with shared redacting file writer once merged.
-	redacted, _, err := redactor.New().RedactJSON(data)
-	if err != nil {
-		return fmt.Errorf("failed to redact fuzz report (write aborted): %w", err)
-	}
-	var pretty bytes.Buffer
-	if err := json.Indent(&pretty, redacted, "", "  "); err != nil {
-		return fmt.Errorf("failed to format redacted fuzz report: %w", err)
-	}
-	return os.WriteFile(reportPath, pretty.Bytes(), 0644)
+	return redactor.WriteRedactedJSONFile(reportPath, data, 0644)
 }

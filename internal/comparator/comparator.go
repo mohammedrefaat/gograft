@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
@@ -362,7 +363,7 @@ func (c *Comparator) SaveMismatchCase(targetDir, unitID, caseID string, input *a
 
 	filename := fmt.Sprintf("mismatch_%s_%s.json", unitID, caseID)
 	fullPath := filepath.Join(targetDir, filename)
-	if err := os.WriteFile(fullPath, data, 0644); err != nil {
+	if err := redactor.WriteRedactedJSONFile(fullPath, data, 0644); err != nil {
 		return "", err
 	}
 

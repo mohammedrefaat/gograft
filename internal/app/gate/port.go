@@ -83,7 +83,7 @@ func (p *DefaultGatePort) RunGate(ctx context.Context, cfg gate.Config) (*gate.G
 	if _, ok := cfg.Executors[gate.CheckReplay]; !ok {
 		cfg.Executors[gate.CheckReplay] = func(checkCtx context.Context, _ string, _ []string) (string, []string, bool, error) {
 			if len(cases) == 0 {
-				return "replay check passed (no test cases recorded)", nil, true, nil
+				return "replay check failed: no test cases recorded", []string{"no test cases recorded"}, false, nil
 			}
 			if driver == nil {
 				return "replay check failed: missing target replay driver", []string{"missing target replay driver"}, false, nil

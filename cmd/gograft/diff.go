@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/mohammedrefaat/gograft/internal/app/diff"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 )
 
 func runDiff(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
@@ -103,20 +104,24 @@ Exit Codes:
 		return exitErrorf(ExitCodeInternal, "diff error: %w", err)
 	}
 
-	var buf bytes.Buffer
 	if *jsonOutput {
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return exitErrorf(ExitCodeInternal, "failed to serialize json output: %w", err)
 		}
-		buf.Write(data)
-		buf.WriteString("\n")
+		redacted, err := redactor.RedactJSONBytes(data, "  ")
+		if err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact json output: %w", err)
+		}
+		_, _ = stdout.Write(redacted)
+		fmt.Fprintln(stdout)
 	} else {
+		var buf bytes.Buffer
 		formatDiffOutput(&buf, out)
+		if err := redactor.WriteRedactedString(stdout, buf.String()); err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact diff output: %w", err)
+		}
 	}
-
-	// TODO(p0-redaction): wire shared redacting writer once merged.
-	_, _ = io.Copy(stdout, &buf)
 
 	if !out.Passed || out.Mismatched > 0 || len(out.Mismatches) > 0 || out.TotalCases == 0 {
 		return exitErrorf(ExitCodeFail, "%s", out.Summary)

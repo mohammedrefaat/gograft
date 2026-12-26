@@ -197,8 +197,10 @@ func TestCLI_Effects_AcceptanceScenario1_EmailEffect(t *testing.T) {
 		out := stdout.String()
 		assert.Contains(t, out, "Mismatches Detected (1)")
 		assert.Contains(t, out, "extra unexpected side effect")
-		assert.Contains(t, out, "smtp from=sender@example.com")
-		assert.Contains(t, out, "recipient@example.com")
+		assert.Contains(t, out, "smtp from=")
+		assert.Contains(t, out, "@example.com")
+		assert.NotContains(t, out, "sender@example.com")
+		assert.NotContains(t, out, "recipient@example.com")
 		assert.Contains(t, out, "Welcome to Platform")
 	})
 
@@ -226,8 +228,10 @@ func TestCLI_Effects_AcceptanceScenario1_EmailEffect(t *testing.T) {
 		out := stdout.String()
 		assert.Contains(t, out, "Mismatches Detected (1)")
 		assert.Contains(t, out, "missing expected side effect")
-		assert.Contains(t, out, "smtp from=sender@example.com")
-		assert.Contains(t, out, "recipient@example.com")
+		assert.Contains(t, out, "smtp from=")
+		assert.Contains(t, out, "@example.com")
+		assert.NotContains(t, out, "sender@example.com")
+		assert.NotContains(t, out, "recipient@example.com")
 	})
 }
 

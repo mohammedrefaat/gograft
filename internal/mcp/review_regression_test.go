@@ -115,7 +115,7 @@ func TestMarkVerifiedRejectsPostEvidenceEdits(t *testing.T) {
 	}
 	sha, err := resolveCommitSHA(context.Background(), dir)
 	require.NoError(t, err)
-	require.NoError(t, store.SaveEvidence(&adapterkit.Evidence{EvidenceID: "evidence", UnitID: "unit", CommitSHA: sha, Profile: adapterkit.ProfileReplay, VerifiedAt: time.Now().UTC().Format(time.RFC3339), VerifiedBy: "agent", Checks: []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusPass}}}))
+	require.NoError(t, store.SaveEvidence(&adapterkit.Evidence{SchemaVersion: adapterkit.SchemaVersionV2, EvidenceID: "evidence", UnitID: "unit", CommitSHA: sha, Profile: adapterkit.ProfileReplay, ProfileVersion: adapterkit.CurrentProfileVersion, ProfileChecks: []string{"replay"}, VerifiedAt: time.Now().UTC().Format(time.RFC3339), VerifiedBy: "agent", Checks: []adapterkit.GateCheck{{Name: "replay", Status: adapterkit.StatusPass}}}))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "edited.go"), []byte("package edited"), 0600))
 	s := NewServer()
 	args, _ := json.Marshal(map[string]string{"unit_id": "unit", "dir": dir})

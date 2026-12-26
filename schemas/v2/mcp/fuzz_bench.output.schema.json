@@ -8,7 +8,6 @@
     "mode": { "type": "string" },
     "status": { "type": "string" },
     "summary": { "type": "string" },
-    "divergence_count": { "type": "integer" },
-    "speedup_ratio": { "type": "number" }
+    "divergence_count": { "type": "integer" }
   }
 }

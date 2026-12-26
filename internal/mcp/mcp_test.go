@@ -230,7 +230,7 @@ func TestMCP_MarkVerified_RequiresCommitTiedEvidence(t *testing.T) {
 			UnitID:         "pkg/auth",
 			CommitSHA:      commitSHA,
 			Profile:        adapterkit.ProfileFull,
-			ProfileVersion: adapterkit.FullProfileVersionV110,
+			ProfileVersion: adapterkit.CurrentProfileVersion,
 			ProfileChecks:  gate.FullProfileChecks(),
 			VerifiedAt:     time.Now().UTC().Format(time.RFC3339),
 			VerifiedBy:     "agent-alice",
@@ -423,7 +423,7 @@ func TestMCP_All8Tools_EndToEnd(t *testing.T) {
 			UnitID:         "pkg/auth",
 			CommitSHA:      validSHA,
 			Profile:        adapterkit.ProfileFull,
-			ProfileVersion: adapterkit.FullProfileVersionV110,
+			ProfileVersion: adapterkit.CurrentProfileVersion,
 			ProfileChecks:  gate.FullProfileChecks(),
 			VerifiedAt:     time.Now().UTC().Format(time.RFC3339),
 			VerifiedBy:     "agent-tester",
@@ -531,7 +531,7 @@ func TestMCP_NewV2Tools_EndToEnd(t *testing.T) {
 		assert.Contains(t, res.Content[0].Text, "total_units")
 	})
 
-	// 2. profile
+	// 2. profile (fail-closed: no real profiler wired yet)
 	t.Run("tool_profile", func(t *testing.T) {
 		args, _ := json.Marshal(map[string]any{"unit_id": "pkg/auth", "dir": tempDir, "top": 3})
 		params, _ := json.Marshal(mcp.ToolCallParams{Name: "profile", Arguments: args})
@@ -539,9 +539,10 @@ func TestMCP_NewV2Tools_EndToEnd(t *testing.T) {
 
 		resBytes, _ := json.Marshal(resp.Result)
 		var res mcp.ToolCallResult
-		_ = json.Unmarshal(resBytes, &res)
-		assert.False(t, res.IsError)
-		assert.Contains(t, res.Content[0].Text, "candidates")
+		require.NoError(t, json.Unmarshal(resBytes, &res))
+		assert.True(t, res.IsError, "profile without real runner must fail closed")
+		require.NotEmpty(t, res.Content)
+		assert.Contains(t, res.Content[0].Text, "not supported")
 	})
 
 	// 3. bridge
@@ -575,7 +576,7 @@ func TestMCP_NewV2Tools_EndToEnd(t *testing.T) {
 		assert.Contains(t, res.Content[0].Text, "human_action_required")
 	})
 
-	// 5. fuzz_bench
+	// 5. fuzz_bench (fail-closed without valid target)
 	t.Run("tool_fuzz_bench", func(t *testing.T) {
 		args, _ := json.Marshal(map[string]any{"unit_id": "pkg/auth", "mode": "fuzz", "time": "1s", "dir": tempDir})
 		params, _ := json.Marshal(mcp.ToolCallParams{Name: "fuzz_bench", Arguments: args})
@@ -584,8 +585,8 @@ func TestMCP_NewV2Tools_EndToEnd(t *testing.T) {
 		resBytes, _ := json.Marshal(resp.Result)
 		var res mcp.ToolCallResult
 		_ = json.Unmarshal(resBytes, &res)
-		assert.False(t, res.IsError)
-		assert.Contains(t, res.Content[0].Text, "fuzz")
+		assert.True(t, res.IsError, "fuzz without target must fail closed")
+		assert.Contains(t, res.Content[0].Text, "target")
 
 		benchArgs, _ := json.Marshal(map[string]any{"unit_id": "pkg/auth", "mode": "bench", "iterations": 5, "dir": tempDir})
 		benchParams, _ := json.Marshal(mcp.ToolCallParams{Name: "fuzz_bench", Arguments: benchArgs})
@@ -593,9 +594,10 @@ func TestMCP_NewV2Tools_EndToEnd(t *testing.T) {
 
 		benchBytes, _ := json.Marshal(benchResp.Result)
 		var benchRes mcp.ToolCallResult
-		_ = json.Unmarshal(benchBytes, &benchRes)
-		assert.False(t, benchRes.IsError)
-		assert.Contains(t, benchRes.Content[0].Text, "bench")
+		require.NoError(t, json.Unmarshal(benchBytes, &benchRes))
+		assert.True(t, benchRes.IsError, "bench without target must fail closed")
+		require.NotEmpty(t, benchRes.Content)
+		assert.Contains(t, benchRes.Content[0].Text, "target")
 	})
 
 	// 6. shadow_status
@@ -624,14 +626,14 @@ func TestMCP_MarkVerified_RejectsStaleEvidenceProfile(t *testing.T) {
 		{
 			name:          "rejects v1 evidence schema",
 			schemaVersion: adapterkit.SchemaVersionV1,
-			profileVer:    adapterkit.FullProfileVersionV110,
+			profileVer:    adapterkit.CurrentProfileVersion,
 			profileChecks: gate.FullProfileChecks(),
 			wantSubstr:    "stale evidence schema_version",
 		},
 		{
 			name:          "rejects v1alpha1 evidence schema",
 			schemaVersion: adapterkit.SchemaVersionV1Alpha1,
-			profileVer:    adapterkit.FullProfileVersionV110,
+			profileVer:    adapterkit.CurrentProfileVersion,
 			profileChecks: gate.FullProfileChecks(),
 			wantSubstr:    "stale evidence schema_version",
 		},
@@ -652,7 +654,7 @@ func TestMCP_MarkVerified_RejectsStaleEvidenceProfile(t *testing.T) {
 		{
 			name:          "rejects profile_checks missing staticcheck",
 			schemaVersion: adapterkit.SchemaVersionV2,
-			profileVer:    adapterkit.FullProfileVersionV110,
+			profileVer:    adapterkit.CurrentProfileVersion,
 			profileChecks: []string{"build", "format", "vet", "race", "govulncheck", "replay", "error_paths", "api_compat"},
 			wantSubstr:    "missing required check \"staticcheck\"",
 		},

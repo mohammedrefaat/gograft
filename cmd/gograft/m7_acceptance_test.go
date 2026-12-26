@@ -135,10 +135,13 @@ func TestM7_ExitGate_LiftPreflightEnforcement(t *testing.T) {
 
 		// Valid evidence registered
 		require.NoError(t, store.SaveEvidence(&adapterkit.Evidence{
+			SchemaVersion:   adapterkit.SchemaVersionV2,
 			EvidenceID:      "ev_cfg_01",
 			UnitID:          "pkg/config",
 			CommitSHA:       commitSHA,
 			Profile:         adapterkit.ProfileReplay,
+			ProfileVersion:  adapterkit.CurrentProfileVersion,
+			ProfileChecks:   []string{"replay"},
 			MismatchesCount: 0,
 			Checks: []adapterkit.GateCheck{
 				{Name: "replay", Status: adapterkit.StatusPass},
@@ -281,20 +284,26 @@ func TestM7_ExitGate_FullLiftOperation_ZeroFallback(t *testing.T) {
 
 	// 4. Save valid commit-tied evidence for both units
 	require.NoError(t, store.SaveEvidence(&adapterkit.Evidence{
+		SchemaVersion:   adapterkit.SchemaVersionV2,
 		EvidenceID:      "ev_config_01",
 		UnitID:          "pkg/config",
 		CommitSHA:       commitSHA,
 		Profile:         adapterkit.ProfileReplay,
+		ProfileVersion:  adapterkit.CurrentProfileVersion,
+		ProfileChecks:   []string{"replay"},
 		MismatchesCount: 0,
 		Checks: []adapterkit.GateCheck{
 			{Name: "replay", Status: adapterkit.StatusPass},
 		},
 	}))
 	require.NoError(t, store.SaveEvidence(&adapterkit.Evidence{
+		SchemaVersion:   adapterkit.SchemaVersionV2,
 		EvidenceID:      "ev_storage_01",
 		UnitID:          "pkg/storage",
 		CommitSHA:       commitSHA,
 		Profile:         adapterkit.ProfileReplay,
+		ProfileVersion:  adapterkit.CurrentProfileVersion,
+		ProfileChecks:   []string{"replay"},
 		MismatchesCount: 0,
 		Checks: []adapterkit.GateCheck{
 			{Name: "replay", Status: adapterkit.StatusPass},

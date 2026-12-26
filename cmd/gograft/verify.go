@@ -171,13 +171,15 @@ func runVerify(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 	}
 
 	ev := &adapterkit.Evidence{
-		SchemaVersion:   adapterkit.SchemaVersionV1Alpha1,
+		SchemaVersion:   adapterkit.SchemaVersionV2,
 		EvidenceID:      fmt.Sprintf("evi-%s-%d", unitID, time.Now().UnixNano()),
 		UnitID:          unitID,
 		CommitSHA:       commitSHA,
 		VerifiedAt:      nowStr,
 		VerifiedBy:      *actorFlag,
 		Profile:         profile,
+		ProfileVersion:  adapterkit.CurrentProfileVersion,
+		ProfileChecks:   []string{"replay"},
 		MismatchesCount: 0,
 		Checks:          checks,
 	}

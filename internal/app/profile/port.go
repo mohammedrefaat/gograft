@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/state"
 )
 
@@ -134,5 +135,5 @@ func (p *DefaultProfilePort) SaveReport(ctx context.Context, dir, unitID string,
 	if err != nil {
 		return fmt.Errorf("failed to marshal profile report: %w", err)
 	}
-	return os.WriteFile(reportPath, data, 0644)
+	return redactor.WriteRedactedJSONFile(reportPath, data, 0644)
 }
