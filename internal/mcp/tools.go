@@ -228,10 +228,17 @@ func GetToolDefinitions() []Tool {
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
-					"unit_id":  {Type: "string", Description: "Identifier of the migration unit."},
-					"function": {Type: "string", Description: "Function name to port (optional)."},
-					"force":    {Type: "boolean", Description: "Re-run completed pipeline steps."},
-					"dir":      {Type: "string", Description: "Path to workspace repository root."},
+					"unit_id":       {Type: "string", Description: "Identifier of the migration unit."},
+					"function":      {Type: "string", Description: "Function name to port (optional)."},
+					"force":         {Type: "boolean", Description: "Re-run completed pipeline steps."},
+					"dir":           {Type: "string", Description: "Path to workspace repository root."},
+					"target":        {Type: "string", Description: "Target executable or HTTP base URL of ported implementation."},
+					"original_cmd":  {Type: "string", Description: "Original CLI command to execute (overrides recorded unit.original)."},
+					"original_url":  {Type: "string", Description: "Original HTTP base URL to execute (overrides recorded unit.original)."},
+					"original_cwd":  {Type: "string", Description: "Working directory relative to workspace root for original command."},
+					"env_allow":     {Type: "array", Description: "Host env var names allowed through sandbox."},
+					"allow_network": {Type: "boolean", Description: "Allow network access when executing original and target."},
+					"mode":          {Type: "string", Description: "Comparator mode for replay/diff."},
 				},
 				Required: []string{"unit_id"},
 			},
@@ -1421,10 +1428,17 @@ func (s *Server) handleBridge(ctx context.Context, args json.RawMessage) (*ToolC
 // 12. hotpath
 func (s *Server) handleHotpath(ctx context.Context, args json.RawMessage) (*ToolCallResult, error) {
 	var input struct {
-		UnitID   string `json:"unit_id"`
-		Function string `json:"function"`
-		Force    bool   `json:"force"`
-		Dir      string `json:"dir"`
+		UnitID       string   `json:"unit_id"`
+		Function     string   `json:"function"`
+		Force        bool     `json:"force"`
+		Dir          string   `json:"dir"`
+		Target       string   `json:"target"`
+		OriginalCmd  string   `json:"original_cmd"`
+		OriginalURL  string   `json:"original_url"`
+		OriginalCwd  string   `json:"original_cwd"`
+		EnvAllowlist []string `json:"env_allow"`
+		AllowNetwork bool     `json:"allow_network"`
+		Mode         string   `json:"mode"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
@@ -1436,25 +1450,32 @@ func (s *Server) handleHotpath(ctx context.Context, args json.RawMessage) (*Tool
 
 	uc := hotpath.New(nil)
 	out, err := uc.Run(ctx, hotpath.Input{
-		UnitID:   input.UnitID,
-		Function: input.Function,
-		Force:    input.Force,
-		Dir:      dir,
+		UnitID:       input.UnitID,
+		Function:     input.Function,
+		Force:        input.Force,
+		Dir:          dir,
+		Target:       input.Target,
+		OriginalCmd:  input.OriginalCmd,
+		OriginalURL:  input.OriginalURL,
+		OriginalCwd:  input.OriginalCwd,
+		EnvAllowlist: input.EnvAllowlist,
+		AllowNetwork: input.AllowNetwork,
+		Mode:         input.Mode,
 	})
 	if err != nil {
 		if out != nil {
 			data, _ := json.Marshal(out)
 			return &ToolCallResult{
 				IsError: true,
-				Content: []ContentItem{{Type: "text", Text: fmt.Sprintf("hotpath pipeline failed: %v\n%s", err, string(data))}},
+				Content: []ContentItem{{Type: "text", Text: s.sanitizer.SanitizeString(fmt.Sprintf("hotpath pipeline failed: %v\n%s", err, string(data)))}},
 			}, nil
 		}
-		return nil, fmt.Errorf("hotpath pipeline failed: %w", err)
+		return nil, fmt.Errorf("hotpath pipeline failed: %s", s.sanitizer.SanitizeString(err.Error()))
 	}
 
 	data, _ := json.Marshal(out)
 	return &ToolCallResult{
-		Content: []ContentItem{{Type: "text", Text: string(data)}},
+		Content: []ContentItem{{Type: "text", Text: s.sanitizer.SanitizeString(string(data))}},
 	}, nil
 }
 

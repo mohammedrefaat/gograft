@@ -31,6 +31,9 @@ type mockHotpathPort struct {
 	transitionErr    error
 	pipelineState    *hotpath.PipelineState
 	calls            map[string]int
+	lastReplayOpts   hotpath.VerifyOptions
+	lastFuzzOpts     hotpath.VerifyOptions
+	lastGateOpts     hotpath.VerifyOptions
 }
 
 func newMockPort() *mockHotpathPort {
@@ -83,8 +86,9 @@ func (m *mockHotpathPort) CheckImplementation(_ context.Context, _, _ string) (b
 	return true, "Go implementation detected", nil
 }
 
-func (m *mockHotpathPort) ReplayAndDiff(_ context.Context, _, _ string) (bool, string, error) {
+func (m *mockHotpathPort) ReplayAndDiff(_ context.Context, _, _ string, opts hotpath.VerifyOptions) (bool, string, error) {
 	m.calls["ReplayAndDiff"]++
+	m.lastReplayOpts = opts
 	if m.replayErr != nil {
 		return false, "", m.replayErr
 	}
@@ -94,8 +98,9 @@ func (m *mockHotpathPort) ReplayAndDiff(_ context.Context, _, _ string) (bool, s
 	return true, "replay verified", nil
 }
 
-func (m *mockHotpathPort) FuzzAndBench(_ context.Context, _, _ string) (bool, string, error) {
+func (m *mockHotpathPort) FuzzAndBench(_ context.Context, _, _ string, opts hotpath.VerifyOptions) (bool, string, error) {
 	m.calls["FuzzAndBench"]++
+	m.lastFuzzOpts = opts
 	if m.fuzzErr != nil {
 		return false, "", m.fuzzErr
 	}
@@ -105,8 +110,9 @@ func (m *mockHotpathPort) FuzzAndBench(_ context.Context, _, _ string) (bool, st
 	return true, "fuzz and bench clean", nil
 }
 
-func (m *mockHotpathPort) RunGate(_ context.Context, _, _ string) (bool, string, error) {
+func (m *mockHotpathPort) RunGate(_ context.Context, _, _ string, opts hotpath.VerifyOptions) (bool, string, error) {
 	m.calls["RunGate"]++
+	m.lastGateOpts = opts
 	if m.gateErr != nil {
 		return false, "", m.gateErr
 	}
@@ -372,4 +378,54 @@ func TestHotpath_DiffFailureStopsPipeline(t *testing.T) {
 	assert.Equal(t, hotpath.StepReplayDiff, out.CurrentStep)
 	assert.Equal(t, adapterkit.StateReady, port.unit.State)
 	assert.Equal(t, 0, port.calls["RunGate"])
+}
+
+func TestHotpath_ForwardsVerifyOptionsAndRedactsSecrets(t *testing.T) {
+	port := newMockPort()
+	port.unit.State = adapterkit.StateVerified
+	port.isImplemented = true
+
+	uc := hotpath.New(port)
+	_, err := uc.Run(context.Background(), hotpath.Input{
+		UnitID:       "pkg/billing",
+		Target:       "http://127.0.0.1:8081",
+		OriginalCmd:  "python legacy.py",
+		OriginalURL:  "http://127.0.0.1:8080",
+		OriginalCwd:  "legacy",
+		EnvAllowlist: []string{"APP_MODE"},
+		AllowNetwork: true,
+		Mode:         "http_contract",
+	})
+	require.NoError(t, err)
+
+	expected := hotpath.VerifyOptions{
+		Target:       "http://127.0.0.1:8081",
+		OriginalCmd:  "python legacy.py",
+		OriginalURL:  "http://127.0.0.1:8080",
+		OriginalCwd:  "legacy",
+		EnvAllowlist: []string{"APP_MODE"},
+		AllowNetwork: true,
+		Mode:         "http_contract",
+	}
+	assert.Equal(t, expected, port.lastReplayOpts)
+	assert.Equal(t, expected, port.lastFuzzOpts)
+	assert.Equal(t, expected, port.lastGateOpts)
+
+	// Redact secrets in step failures before returning.
+	secretPort := newMockPort()
+	secretPort.unit.State = adapterkit.StateReady
+	secretPort.isImplemented = true
+	rawSecret := "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+	secretPort.replayErr = errors.New("upstream leaked " + rawSecret)
+
+	out, err := hotpath.New(secretPort).Run(context.Background(), hotpath.Input{
+		UnitID: "pkg/billing",
+		Target: "http://127.0.0.1:8081",
+	})
+	require.Error(t, err)
+	require.NotNil(t, out)
+	assert.NotContains(t, err.Error(), rawSecret)
+	for _, st := range out.Steps {
+		assert.NotContains(t, st.Summary, rawSecret)
+	}
 }

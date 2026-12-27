@@ -74,14 +74,15 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	// Pre-flight check: require existing recorded cases before modifying anything or scaffolding bridges.
 	caseCount, err := uc.port.EnsureCases(ctx, absDir, in.UnitID, fn)
 	if err != nil {
+		errMsg := redactText(err.Error())
 		out.CurrentStep = StepRecord
 		out.Status = PipelineStatusFailed
 		out.Steps = append(out.Steps, StepResult{
 			Name:    StepRecord,
 			Status:  StepStatusFailed,
-			Summary: fmt.Sprintf("Recorded behavioral cases required: %v", err),
+			Summary: fmt.Sprintf("Recorded behavioral cases required: %s", errMsg),
 		})
-		return out, fmt.Errorf("recording cases failed: %w", err)
+		return out, fmt.Errorf("recording cases failed: %s", errMsg)
 	}
 
 	isStepDone := func(stepName string) bool {
@@ -126,21 +127,39 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	}
 
 	stepFailure := func(stepName, label, summary string, err error) (*Output, error) {
-		if summary == "" && err != nil {
-			summary = err.Error()
+		safeSummary := redactText(summary)
+		if safeSummary == "" && err != nil {
+			safeSummary = redactText(err.Error())
 		} else if err != nil {
-			summary = fmt.Sprintf("%s (%v)", summary, err)
+			errMsg := redactText(err.Error())
+			if errMsg != safeSummary {
+				safeSummary = fmt.Sprintf("%s (%s)", safeSummary, errMsg)
+			}
 		}
 		out.Status = PipelineStatusFailed
 		out.Steps = append(out.Steps, StepResult{
 			Name:    stepName,
 			Status:  StepStatusFailed,
-			Summary: fmt.Sprintf("%s failed: %s", label, summary),
+			Summary: fmt.Sprintf("%s failed: %s", label, safeSummary),
 		})
 		if err != nil {
+			errMsg := redactText(err.Error())
+			if errMsg != err.Error() {
+				return out, fmt.Errorf("%s failed: %s", label, errMsg)
+			}
 			return out, fmt.Errorf("%s failed: %w", label, err)
 		}
-		return out, fmt.Errorf("%s failed: %s", label, summary)
+		return out, fmt.Errorf("%s failed: %s", label, safeSummary)
+	}
+
+	verifyOpts := VerifyOptions{
+		Target:       in.Target,
+		OriginalCmd:  in.OriginalCmd,
+		OriginalURL:  in.OriginalURL,
+		OriginalCwd:  in.OriginalCwd,
+		EnvAllowlist: append([]string(nil), in.EnvAllowlist...),
+		AllowNetwork: in.AllowNetwork,
+		Mode:         in.Mode,
 	}
 
 	// ---------------------------------------------------------
@@ -252,35 +271,35 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	// Step 5: Replay and Diff
 	// ---------------------------------------------------------
 	out.CurrentStep = StepReplayDiff
-	pass, diffSummary, err := uc.port.ReplayAndDiff(ctx, absDir, in.UnitID)
+	pass, diffSummary, err := uc.port.ReplayAndDiff(ctx, absDir, in.UnitID, verifyOpts)
 	if err != nil || !pass {
 		return stepFailure(StepReplayDiff, "replay and diff", diffSummary, err)
 	}
 	out.Steps = append(out.Steps, StepResult{
 		Name:    StepReplayDiff,
 		Status:  StepStatusCompleted,
-		Summary: diffSummary,
+		Summary: redactText(diffSummary),
 	})
 
 	// ---------------------------------------------------------
 	// Step 6: Fuzz and Bench
 	// ---------------------------------------------------------
 	out.CurrentStep = StepFuzzBench
-	pass, fbSummary, err := uc.port.FuzzAndBench(ctx, absDir, in.UnitID)
+	pass, fbSummary, err := uc.port.FuzzAndBench(ctx, absDir, in.UnitID, verifyOpts)
 	if err != nil || !pass {
 		return stepFailure(StepFuzzBench, "fuzz/bench", fbSummary, err)
 	}
 	out.Steps = append(out.Steps, StepResult{
 		Name:    StepFuzzBench,
 		Status:  StepStatusCompleted,
-		Summary: fbSummary,
+		Summary: redactText(fbSummary),
 	})
 
 	// ---------------------------------------------------------
 	// Step 7: Quality Gate
 	// ---------------------------------------------------------
 	out.CurrentStep = StepGate
-	pass, gateSummary, err := uc.port.RunGate(ctx, absDir, in.UnitID)
+	pass, gateSummary, err := uc.port.RunGate(ctx, absDir, in.UnitID, verifyOpts)
 	if err != nil || !pass {
 		return stepFailure(StepGate, "gate", gateSummary, err)
 	}
@@ -290,7 +309,7 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	out.Steps = append(out.Steps, StepResult{
 		Name:    StepGate,
 		Status:  StepStatusCompleted,
-		Summary: gateSummary,
+		Summary: redactText(gateSummary),
 	})
 
 	// ---------------------------------------------------------
