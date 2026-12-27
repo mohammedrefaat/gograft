@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -41,27 +42,54 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		top = 10
 	}
 
-	lang, err := uc.port.DetectLanguage(ctx, absDir, in.UnitID)
-	if err != nil {
-		return nil, fmt.Errorf("profiling failed: %w", err)
+	lang := strings.ToLower(strings.TrimSpace(in.Language))
+	if lang == "" {
+		lang, err = uc.port.DetectLanguage(ctx, absDir, in.UnitID)
+		if err != nil {
+			return nil, fmt.Errorf("profiling failed: %w", err)
+		}
 	}
 	if lang == "" {
 		return nil, fmt.Errorf("profiling not supported: unable to detect source language in %q", absDir)
 	}
 
-	res, err := uc.port.ProfileUnit(ctx, absDir, in.UnitID, lang, top)
+	var res *ProfileExecutionResult
+	if optPort, ok := uc.port.(ProfileUnitWithOptionsPort); ok {
+		res, err = optPort.ProfileUnitWithOptions(ctx, RunOptions{
+			Dir:         absDir,
+			UnitID:      in.UnitID,
+			Language:    lang,
+			Top:         top,
+			Cmd:         in.Cmd,
+			Cwd:         in.Cwd,
+			Timeout:     in.Timeout,
+			ProfileFile: in.ProfileFile,
+		})
+	} else {
+		res, err = uc.port.ProfileUnit(ctx, absDir, in.UnitID, lang, top)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("profiling failed: %w", err)
 	}
 
 	candidates := append([]Candidate{}, res.Candidates...)
 
-	// Sort candidates by SelfPercent descending, then CumulativePercent descending
+	// Sort candidates deterministically by SelfPercent descending, CumulativePercent descending,
+	// then FunctionName, File, and Line ascending.
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].SelfPercent != candidates[j].SelfPercent {
 			return candidates[i].SelfPercent > candidates[j].SelfPercent
 		}
-		return candidates[i].CumulativePercent > candidates[j].CumulativePercent
+		if candidates[i].CumulativePercent != candidates[j].CumulativePercent {
+			return candidates[i].CumulativePercent > candidates[j].CumulativePercent
+		}
+		if candidates[i].FunctionName != candidates[j].FunctionName {
+			return candidates[i].FunctionName < candidates[j].FunctionName
+		}
+		if candidates[i].File != candidates[j].File {
+			return candidates[i].File < candidates[j].File
+		}
+		return candidates[i].Line < candidates[j].Line
 	})
 
 	// Slice to Top candidates

@@ -24,11 +24,16 @@ func runProfile(global *GlobalFlags, args []string, stdout, stderr io.Writer) er
 Profile legacy code execution to identify and rank compute-heavy candidate functions for Go modernization.
 
 Flags:
-  --unit, -u <id>    Migration unit identifier (required)
-  --top <N>          Number of top candidate functions to display (default: 10)
-  --dir, -d <path>   Path to workspace repository root (default: '.')
-  --json             Output profile report as JSON
-  --help, -h         Show this help message
+  --unit, -u <id>        Migration unit identifier (required)
+  --cmd <command>        Entry command to execute under the profiler (overrides unit original cmd)
+  --language <lang>      Source language override (python, typescript, javascript, node, go)
+  --cwd <path>           Working directory relative to --dir for profiler execution
+  --timeout <duration>   Maximum execution timeout (default: 30s)
+  --profile-file <path>  Path to an existing Go .pprof file (Go only)
+  --top <N>              Number of top candidate functions to display (default: 10)
+  --dir, -d <path>       Path to workspace repository root (default: '.')
+  --json                 Output profile report as JSON
+  --help, -h             Show this help message
 
 Exit Codes:
   0   Success / Profiling completed successfully
@@ -39,6 +44,12 @@ Exit Codes:
 
 	unitID := fs.String("unit", "", "Migration unit identifier (required)")
 	fs.StringVar(unitID, "u", "", "Migration unit identifier (shorthand)")
+
+	cmdFlag := fs.String("cmd", "", "Entry command to execute under the profiler")
+	langFlag := fs.String("language", "", "Source language override (python, typescript, javascript, node, go)")
+	cwdFlag := fs.String("cwd", "", "Working directory relative to --dir for profiler execution")
+	timeoutFlag := fs.Duration("timeout", 0, "Maximum profiler execution timeout (default: 30s)")
+	profileFileFlag := fs.String("profile-file", "", "Path to an existing Go .pprof file (Go only)")
 
 	top := fs.Int("top", 10, "Number of top candidate functions to display")
 
@@ -64,6 +75,10 @@ Exit Codes:
 		return exitErrorf(ExitCodeUsage, "flag --unit (-u) is required")
 	}
 
+	if *timeoutFlag < 0 {
+		return exitErrorf(ExitCodeUsage, "flag --timeout must be non-negative")
+	}
+
 	absDir, err := filepath.Abs(*dirFlag)
 	if err != nil {
 		return exitErrorf(ExitCodeUsage, "failed to resolve directory path: %w", err)
@@ -71,9 +86,14 @@ Exit Codes:
 
 	ctx := context.Background()
 	in := profile.Input{
-		UnitID: *unitID,
-		Top:    *top,
-		Dir:    absDir,
+		UnitID:      *unitID,
+		Top:         *top,
+		Dir:         absDir,
+		Cmd:         *cmdFlag,
+		Language:    *langFlag,
+		Cwd:         *cwdFlag,
+		Timeout:     *timeoutFlag,
+		ProfileFile: *profileFileFlag,
 	}
 
 	out, err := profile.Run(ctx, in)

@@ -9,10 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/origrunner"
 	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/state"
+	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
+
+// DefaultProfileTimeout is the default execution timeout for a profiling run.
+const DefaultProfileTimeout = 30 * time.Second
 
 // ProfileExecutionResult holds raw profiling results for a unit.
 type ProfileExecutionResult struct {
@@ -29,7 +35,13 @@ type ProfilePort interface {
 	SaveReport(ctx context.Context, dir, unitID string, out *Output) error
 }
 
-// DefaultProfilePort implements ProfilePort.
+// ProfileUnitWithOptionsPort is an optional extension of ProfilePort that accepts
+// execution options such as Cmd, Cwd, Timeout, and ProfileFile.
+type ProfileUnitWithOptionsPort interface {
+	ProfileUnitWithOptions(ctx context.Context, opts RunOptions) (*ProfileExecutionResult, error)
+}
+
+// DefaultProfilePort implements ProfilePort and ProfileUnitWithOptionsPort.
 type DefaultProfilePort struct{}
 
 // NewDefaultProfilePort creates a new DefaultProfilePort.
@@ -94,32 +106,141 @@ func (p *DefaultProfilePort) DetectLanguage(ctx context.Context, dir, unitID str
 	return "", fmt.Errorf("profiling not supported: unable to detect source language in %q", dir)
 }
 
-// ProfileUnit executes profiling and extracts candidate functions.
-// Real profiling runners are not yet wired for Go, TypeScript, or Python without a target command;
-// fail closed with a clear "not supported" error rather than returning placeholder data.
+// ProfileUnit executes profiling using recorded unit metadata (no CLI overrides).
 func (p *DefaultProfilePort) ProfileUnit(ctx context.Context, dir, unitID, language string, top int) (*ProfileExecutionResult, error) {
-	switch strings.ToLower(language) {
-	case "typescript", "javascript", "node":
-		return p.profileTypeScript(ctx, dir, unitID, top)
+	return p.ProfileUnitWithOptions(ctx, RunOptions{
+		Dir:      dir,
+		UnitID:   unitID,
+		Language: language,
+		Top:      top,
+	})
+}
+
+// ProfileUnitWithOptions executes a real profiler (cProfile, node --cpu-prof, or go pprof)
+// for the specified language and options, failing closed whenever a required runtime,
+// target command/profile file, or measured sample is missing.
+func (p *DefaultProfilePort) ProfileUnitWithOptions(ctx context.Context, opts RunOptions) (*ProfileExecutionResult, error) {
+	lang := strings.ToLower(strings.TrimSpace(opts.Language))
+	switch lang {
+	case "python", "py":
+		lang = "python"
+	case "typescript", "ts", "javascript", "js", "node":
+		if lang == "ts" {
+			lang = "typescript"
+		} else if lang == "js" || lang == "node" {
+			lang = "javascript"
+		}
 	case "go", "golang":
-		return p.profileGo(ctx, dir, unitID, top)
-	case "python":
-		return p.profilePython(ctx, dir, unitID, top)
+		lang = "go"
 	default:
-		return nil, fmt.Errorf("profiling is not supported for language %q", language)
+		return nil, fmt.Errorf("profiling is not supported for language %q", opts.Language)
+	}
+
+	if opts.ProfileFile != "" && lang != "go" {
+		return nil, fmt.Errorf("profiling flag --profile-file is only supported for go, not %q", lang)
+	}
+
+	absDir, err := filepath.Abs(opts.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve workspace directory: %w", err)
+	}
+
+	// Go supports profiling an existing .pprof file directly without executing a command.
+	if lang == "go" && opts.ProfileFile != "" {
+		profPath := opts.ProfileFile
+		if !filepath.IsAbs(profPath) {
+			profPath = filepath.Join(absDir, profPath)
+		}
+		timeout := opts.Timeout
+		if timeout <= 0 {
+			timeout = DefaultProfileTimeout
+		}
+		return p.profileGoFile(ctx, absDir, profPath, timeout)
+	}
+
+	spec, err := resolveProfileSpec(absDir, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	workDir, err := resolveWorkDir(absDir, spec.Cwd)
+	if err != nil {
+		return nil, err
+	}
+
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		if spec.TimeoutMS > 0 {
+			timeout = time.Duration(spec.TimeoutMS) * time.Millisecond
+		} else {
+			timeout = DefaultProfileTimeout
+		}
+	}
+
+	execOpts := profilerExecOptions{
+		workDir:      workDir,
+		workspaceDir: absDir,
+		cmdTokens:    spec.Cmd,
+		timeout:      timeout,
+		allowNetwork: spec.AllowNetwork,
+		envAllowlist: spec.EnvAllowlist,
+	}
+
+	switch lang {
+	case "python":
+		return p.profilePython(ctx, execOpts)
+	case "typescript", "javascript":
+		return p.profileNode(ctx, lang, execOpts)
+	case "go":
+		return p.profileGo(ctx, execOpts)
+	default:
+		return nil, fmt.Errorf("profiling is not supported for language %q", opts.Language)
 	}
 }
 
-func (p *DefaultProfilePort) profilePython(ctx context.Context, dir, unitID string, top int) (*ProfileExecutionResult, error) {
-	return nil, fmt.Errorf("profiling is not supported for python yet: real cProfile execution requires a target entry command (no fallback or placeholder data is returned)")
+func resolveProfileSpec(absDir string, opts RunOptions) (*adapterkit.OriginalSpec, error) {
+	store := state.NewStore(absDir)
+	unit, err := store.GetUnit(opts.UnitID)
+	if err != nil {
+		unit = nil
+	}
+
+	overrides := origrunner.OverrideOptions{
+		Cmd: opts.Cmd,
+		Cwd: opts.Cwd,
+	}
+
+	if overrides.Cmd == "" && (unit == nil || unit.Original == nil) {
+		return nil, fmt.Errorf("profiling is not supported without a target command: unit %q has no recorded original command; pass --cmd (or --profile-file for go)", opts.UnitID)
+	}
+
+	spec, err := origrunner.ResolveOriginalSpec(unit, overrides)
+	if err != nil {
+		return nil, err
+	}
+	if spec.Transport != adapterkit.OriginalTransportCLI {
+		return nil, fmt.Errorf("profiling is not supported for %q transport on unit %q: pass a CLI entry command via --cmd (or --profile-file for go)", spec.Transport, opts.UnitID)
+	}
+	if len(spec.Cmd) == 0 {
+		return nil, fmt.Errorf("profiling is not supported without a target command for unit %q", opts.UnitID)
+	}
+	return spec, nil
 }
 
-func (p *DefaultProfilePort) profileTypeScript(ctx context.Context, dir, unitID string, top int) (*ProfileExecutionResult, error) {
-	return nil, fmt.Errorf("profiling is not supported for typescript yet: no real v8 cpuprofile runner is implemented")
-}
-
-func (p *DefaultProfilePort) profileGo(ctx context.Context, dir, unitID string, top int) (*ProfileExecutionResult, error) {
-	return nil, fmt.Errorf("profiling is not supported for go yet: no real pprof runner is implemented")
+func resolveWorkDir(absRoot, cwd string) (string, error) {
+	if cwd == "" || cwd == "." {
+		return absRoot, nil
+	}
+	joined := filepath.Join(absRoot, filepath.FromSlash(cwd))
+	absWork, err := filepath.Abs(joined)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve working directory %q: %w", cwd, err)
+	}
+	rel, err := filepath.Rel(absRoot, absWork)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("working directory %q escapes workspace root", cwd)
+	}
+	return absWork, nil
 }
 
 // SaveReport writes the profile report JSON to .gograft/reports/profile_<unit>.json.
