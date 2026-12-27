@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       verify_tag:
-        description: 'Existing release tag to smoke-test across Linux/macOS/Windows and npm (e.g. v0.1.1); skips building/publishing'
+        description: 'Existing release tag to smoke-test across Linux/macOS/Windows and npm (e.g. v0.2.2); skips building/publishing'
         required: false
         type: string
         default: ''

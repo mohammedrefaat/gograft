@@ -115,6 +115,10 @@ See [ADR-006](docs/decisions/adr-006-security-engine-scope.md) and [ADR-008](doc
 - **Two-phase legacy secrets handling:**
   - `v0.2.0` (S8a): `gograft audit secrets`, `doctor`, `init`, and `record` warn on detected secrets (`file:line` and kind only — never the secret value).
   - `v0.3.0` (S8b): `gograft view build` creates a best-effort redacted view. Because an agent with direct disk access can still read originals, the real boundary is running the agent inside a container/VM that mounts only the redacted view.
+- **Verification-truth & redaction hardening (`v0.2.2`):**
+  - Replay, diff, fuzz, bench, profile, and scorecard writes plus terminal/CI mismatch outputs use a shared fail-closed redacting writer (`internal/redactor/writer.go`); `gograft init` adds `.gograft/reports/` to `.gitignore`.
+  - Redaction covers `Input.Files`, `ExpectedOutput.ErrorMessage`, `Effects`/`ExpectedOutput.Effects`, `map[string]string`, `[]string`, `[]byte`, single-line JSON-escaped PEM keys, and bracketed log prefixes (`A-07`–`A-09`).
+  - CLI adapter sandboxing never enables `AllowNetwork` from case `Input.Env` (`A-06`).
 
 ---
 

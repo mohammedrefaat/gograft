@@ -12,7 +12,8 @@
 - The built-in MCP server (`gograft mcp`) communicates exclusively over standard input/output (`stdio`) with zero network listeners.
 
 ### 2. Core-Owned In-Memory Redaction (Rule R-4)
-- Sensitive secrets are intercepted and redacted in memory **before** any disk write to `.gograft/cases/`.
+- Sensitive secrets are intercepted and redacted in memory **before** any disk write to `.gograft/cases/`, `.gograft/reports/` (gitignored by `gograft init`), mismatch artifacts, or terminal mismatch output via a shared fail-closed redacting writer (`internal/redactor/writer.go`).
+- Coverage includes `Input.Files`, `ExpectedOutput.ErrorMessage`, `Effects` / `ExpectedOutput.Effects`, `map[string]string`, `[]string`, `[]byte` payloads, and single-line JSON-escaped PEM blocks (`v0.2.2`, `A-07`–`A-09`).
 - Standard patterns masked:
   - Authorization headers (`Bearer` tokens, `Basic` auth, JWTs, API keys).
   - Provider and package tokens (Google `AIza...`, GitHub, Slack, Stripe, SendGrid, npm, Twilio, AWS access key IDs & windowed AWS secret access keys).

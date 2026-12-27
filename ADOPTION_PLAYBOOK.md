@@ -1,4 +1,4 @@
-# gograft — Open Source Adoption Playbook (v0.1.0)
+# gograft — Open Source Adoption Playbook (v0.2.2)
 
 This playbook outlines how first-time users discover, evaluate, adopt, and contribute to `gograft` without mandatory telemetry or invasive tracking.
 
@@ -17,7 +17,7 @@ This playbook outlines how first-time users discover, evaluate, adopt, and contr
 
 ## 2. Manual GitHub Community Activation Steps
 
-Repository-level settings are not modified automatically by scripts. Before announcing `v0.1.0`, a maintainer should verify:
+Repository-level settings are not modified automatically by scripts. Before announcing `v0.2.2`, a maintainer should verify:
 
 1. **GitHub Discussions (Enabled — `has_discussions: true`):**
    - Currently active categories: **Announcements**, **General**, **Ideas**, **Polls**, **Q&amp;A**, and **Show and Tell**.

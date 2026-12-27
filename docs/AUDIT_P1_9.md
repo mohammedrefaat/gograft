@@ -23,6 +23,9 @@
 | **Total** | **48** |
 
 > [!NOTE]
+> **Remediation status (`v0.2.2`):** All **10 Critical findings (`A-01`–`A-10`)** below have been fixed on `release/v0.2.2` (plus `A-12` and bracketed log prefix redaction). The original findings are preserved below for audit traceability.
+
+> [!NOTE]
 > Good precedent observed during audit: `adapters/source/ruby/adapter.go:230-237` (`SubprocessReplayDriver.ExecuteCase`) fails closed with an explicit "not yet implemented" error and never fabricates a passing result from `ExpectedOutput`. Python and TypeScript replay drivers should adopt this exact pattern.
 
 ---
