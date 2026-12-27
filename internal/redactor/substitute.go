@@ -173,35 +173,85 @@ func SubstituteJWT(raw string) string {
 }
 
 // SubstitutePEM replaces the inner content of a PEM block with dummy base64 characters.
+// It supports real newlines ("\r\n", "\n") and JSON-escaped newlines (`\r\n`, `\n`).
+// If the block cannot be cleanly split into header, body, and footer lines, it fails
+// closed by replacing everything between the BEGIN header and END footer with dummy
+// data (or returning "[REDACTED-PEM]" if delimiters are missing).
 func SubstitutePEM(raw string) string {
-	lines := strings.Split(raw, "\n")
-	if len(lines) < 2 {
-		return raw
+	const dummyLine = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7V3D0fakeDummy01"
+
+	var sep string
+	switch {
+	case strings.Contains(raw, "\r\n"):
+		sep = "\r\n"
+	case strings.Contains(raw, "\n"):
+		sep = "\n"
+	case strings.Contains(raw, `\r\n`):
+		sep = `\r\n`
+	case strings.Contains(raw, `\n`):
+		sep = `\n`
 	}
 
-	var result []string
-	header := lines[0]
-	footer := lines[len(lines)-1]
-	for footer == "" && len(lines) > 2 {
-		lines = lines[:len(lines)-1]
-		footer = lines[len(lines)-1]
+	replaceBody := func(orig string) string {
+		orig = strings.TrimSpace(orig)
+		if len(orig) == 0 {
+			return ""
+		}
+		if len(orig) <= len(dummyLine) {
+			return dummyLine[:len(orig)]
+		}
+		return dummyLine
 	}
 
-	result = append(result, header)
-	dummyLine := "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7V3D0fakeDummy01"
-	for i := 1; i < len(lines)-1; i++ {
-		origLine := strings.TrimSpace(lines[i])
-		if len(origLine) == 0 {
-			continue
-		}
-		if len(origLine) <= len(dummyLine) {
-			result = append(result, dummyLine[:len(origLine)])
-		} else {
-			result = append(result, dummyLine)
+	if sep != "" {
+		lines := strings.Split(raw, sep)
+		if len(lines) >= 2 {
+			header := lines[0]
+			last := len(lines) - 1
+			trailing := 0
+			for last > 1 && lines[last] == "" {
+				last--
+				trailing++
+			}
+			footer := lines[last]
+			headerClean := strings.HasPrefix(strings.TrimSpace(header), "-----BEGIN ") && strings.HasSuffix(strings.TrimSpace(header), "-----")
+			footerClean := strings.HasPrefix(strings.TrimSpace(footer), "-----END ") && strings.HasSuffix(strings.TrimSpace(footer), "-----")
+			if headerClean && footerClean && last >= 1 {
+				result := make([]string, 0, len(lines))
+				result = append(result, header)
+				for i := 1; i < last; i++ {
+					if strings.TrimSpace(lines[i]) == "" {
+						continue
+					}
+					result = append(result, replaceBody(lines[i]))
+				}
+				result = append(result, footer)
+				for i := 0; i < trailing; i++ {
+					result = append(result, "")
+				}
+				return strings.Join(result, sep)
+			}
 		}
 	}
-	result = append(result, footer)
-	return strings.Join(result, "\n")
+
+	// Fail closed for single-line PEM blocks or blocks where body shares a line with BEGIN/END.
+	const beginPrefix = "-----BEGIN "
+	const endPrefix = "-----END "
+	if beginIdx := strings.Index(raw, beginPrefix); beginIdx >= 0 {
+		if headerCloseOffset := strings.Index(raw[beginIdx+len(beginPrefix):], "-----"); headerCloseOffset >= 0 {
+			headerEnd := beginIdx + len(beginPrefix) + headerCloseOffset + len("-----")
+			if footerStart := strings.LastIndex(raw, endPrefix); footerStart >= headerEnd {
+				header := raw[:headerEnd]
+				footer := raw[footerStart:]
+				body := raw[headerEnd:footerStart]
+				if sep != "" {
+					return header + sep + replaceBody(body) + sep + footer
+				}
+				return header + replaceBody(body) + footer
+			}
+		}
+	}
+	return "[REDACTED-PEM]"
 }
 
 // SubstituteCookieHeader redacts cookie values while preserving attribute structure.
