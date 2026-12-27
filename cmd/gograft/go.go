@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mohammedrefaat/gograft/internal/app/hotpath"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 )
 
 func runGo(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
@@ -25,6 +26,13 @@ Orchestrates: profile -> record -> bridge -> [pause for implementation] -> repla
 Flags:
   --unit, -u <id>          Migration unit identifier (required)
   --function, -f <name>    Function name to port (optional; auto-detected from profile if omitted)
+  --target, -t <url|bin>   Target executable or service base URL of ported implementation
+  --original-cmd <cmd>     Original CLI command to execute (overrides recorded unit.original)
+  --original-url <url>     Original HTTP base URL to execute (overrides recorded unit.original)
+  --original-cwd <path>    Working directory relative to workspace root for original command
+  --env-allow <name>       Host env var name allowed through sandbox (repeatable or comma-separated)
+  --allow-network          Allow network access when executing original and target
+  --mode <mode>            Comparator mode for replay/diff (e.g. exact, structural_json, http_contract)
   --dir, -d <path>         Path to workspace repository root (default: '.')
   --step <name>            Resume from or execute specific step
   --force                  Re-run completed pipeline steps
@@ -44,6 +52,19 @@ Exit Codes:
 
 	functionName := fs.String("function", "", "Function name to port")
 	fs.StringVar(functionName, "f", "", "Function name (shorthand)")
+
+	target := fs.String("target", "", "Target executable or service base URL")
+	fs.StringVar(target, "t", "", "Target executable or service base URL (shorthand)")
+
+	originalCmd := fs.String("original-cmd", "", "Original CLI command to execute (overrides recorded unit.original)")
+	originalURL := fs.String("original-url", "", "Original HTTP base URL to execute (overrides recorded unit.original)")
+	originalCwd := fs.String("original-cwd", "", "Working directory relative to workspace root for original command")
+
+	var envAllow stringSliceFlag
+	fs.Var(&envAllow, "env-allow", "Host env var name allowed through sandbox (repeatable or comma-separated)")
+
+	allowNetwork := fs.Bool("allow-network", false, "Allow network access when executing original and target")
+	mode := fs.String("mode", "", "Comparator mode for replay/diff")
 
 	dirPath := fs.String("dir", ".", "Path to workspace repository root")
 	fs.StringVar(dirPath, "d", ".", "Path to workspace repository root (shorthand)")
@@ -70,22 +91,40 @@ Exit Codes:
 	uc := hotpath.New(nil)
 
 	out, err := uc.Run(ctx, hotpath.Input{
-		UnitID:   *unitID,
-		Function: *functionName,
-		Dir:      *dirPath,
-		Step:     *stepName,
-		Force:    *forceFlag,
+		UnitID:       *unitID,
+		Function:     *functionName,
+		Dir:          *dirPath,
+		Step:         *stepName,
+		Force:        *forceFlag,
+		Target:       *target,
+		OriginalCmd:  *originalCmd,
+		OriginalURL:  *originalURL,
+		OriginalCwd:  *originalCwd,
+		EnvAllowlist: []string(envAllow),
+		AllowNetwork: *allowNetwork,
+		Mode:         *mode,
 	})
+
+	redactMsg := func(msg string) string {
+		if msg == "" {
+			return ""
+		}
+		red, _, redErr := redactor.New().RedactString(msg)
+		if redErr != nil {
+			return "[redacted: redaction error]"
+		}
+		return red
+	}
 
 	if *jsonOutput {
 		if out != nil {
 			data, marshalErr := json.MarshalIndent(out, "", "  ")
 			if marshalErr == nil {
-				fmt.Fprintln(stdout, string(data))
+				fmt.Fprintln(stdout, redactMsg(string(data)))
 			}
 		}
 		if err != nil {
-			return exitErrorf(ExitCodeFail, "%w", err)
+			return exitErrorf(ExitCodeFail, "%s", redactMsg(err.Error()))
 		}
 		return nil
 	}
@@ -108,12 +147,12 @@ Exit Codes:
 			default:
 				badge = "[....]"
 			}
-			fmt.Fprintf(stdout, "  %-7s %-12s - %s\n", badge, s.Name, s.Summary)
+			fmt.Fprintf(stdout, "  %-7s %-12s - %s\n", badge, s.Name, redactMsg(s.Summary))
 		}
 
 		fmt.Fprintln(stdout)
 		if err != nil {
-			return exitErrorf(ExitCodeFail, "hot-path pipeline failed: %w", err)
+			return exitErrorf(ExitCodeFail, "hot-path pipeline failed: %s", redactMsg(err.Error()))
 		}
 
 		if out.Status == hotpath.PipelineStatusPausedForImplementation {
@@ -131,7 +170,7 @@ Exit Codes:
 	}
 
 	if err != nil {
-		return exitErrorf(ExitCodeFail, "hot-path pipeline failed: %w", err)
+		return exitErrorf(ExitCodeFail, "hot-path pipeline failed: %s", redactMsg(err.Error()))
 	}
 
 	return nil

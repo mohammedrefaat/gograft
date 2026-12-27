@@ -37,11 +37,29 @@ const (
 
 // Input specifies configuration parameters for the hot-path porting pipeline.
 type Input struct {
-	UnitID   string `json:"unit_id"`
-	Function string `json:"function,omitempty"`
-	Dir      string `json:"dir,omitempty"`
-	Step     string `json:"step,omitempty"`
-	Force    bool   `json:"force,omitempty"`
+	UnitID       string   `json:"unit_id"`
+	Function     string   `json:"function,omitempty"`
+	Dir          string   `json:"dir,omitempty"`
+	Step         string   `json:"step,omitempty"`
+	Force        bool     `json:"force,omitempty"`
+	Target       string   `json:"target,omitempty"`
+	OriginalCmd  string   `json:"original_cmd,omitempty"`
+	OriginalURL  string   `json:"original_url,omitempty"`
+	OriginalCwd  string   `json:"original_cwd,omitempty"`
+	EnvAllowlist []string `json:"env_allow,omitempty"`
+	AllowNetwork bool     `json:"allow_network,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+}
+
+// VerifyOptions carries target and original override configuration for verification steps.
+type VerifyOptions struct {
+	Target       string
+	OriginalCmd  string
+	OriginalURL  string
+	OriginalCwd  string
+	EnvAllowlist []string
+	AllowNetwork bool
+	Mode         string
 }
 
 // StepResult represents the status and output summary of a pipeline stage.

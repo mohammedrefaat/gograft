@@ -10,8 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mohammedrefaat/gograft/internal/app/bench"
+	"github.com/mohammedrefaat/gograft/internal/app/diff"
+	"github.com/mohammedrefaat/gograft/internal/app/fuzz"
+	"github.com/mohammedrefaat/gograft/internal/app/gate"
 	"github.com/mohammedrefaat/gograft/internal/app/profile"
 	"github.com/mohammedrefaat/gograft/internal/bridge"
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/sandbox"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
@@ -32,9 +38,9 @@ type HotpathPort interface {
 	EnsureCases(ctx context.Context, dir, unitID, function string) (int, error)
 	ScaffoldBridge(ctx context.Context, dir, unitID, function string) ([]string, error)
 	CheckImplementation(ctx context.Context, dir, unitID string) (bool, string, error)
-	ReplayAndDiff(ctx context.Context, dir, unitID string) (bool, string, error)
-	FuzzAndBench(ctx context.Context, dir, unitID string) (bool, string, error)
-	RunGate(ctx context.Context, dir, unitID string) (bool, string, error)
+	ReplayAndDiff(ctx context.Context, dir, unitID string, opts VerifyOptions) (bool, string, error)
+	FuzzAndBench(ctx context.Context, dir, unitID string, opts VerifyOptions) (bool, string, error)
+	RunGate(ctx context.Context, dir, unitID string, opts VerifyOptions) (bool, string, error)
 	EnableShadow(ctx context.Context, dir, unitID string) error
 	GetUnit(dir, unitID string) (*adapterkit.Unit, error)
 	TransitionUnit(dir, unitID string, target adapterkit.UnitState, opts state.TransitionOptions) (*adapterkit.Unit, error)
@@ -196,16 +202,208 @@ func (p *DefaultHotpathPort) CheckImplementation(_ context.Context, dir, unitID 
 	return true, "developer Go implementation detected", nil
 }
 
-func (p *DefaultHotpathPort) ReplayAndDiff(_ context.Context, _, unitID string) (bool, string, error) {
-	return false, "", fmt.Errorf("%w: replay/diff step is unimplemented; run 'gograft replay --unit %s' instead", ErrNotSupported, unitID)
+// redactText redacts any detected secrets before summaries or errors leave hotpath.
+// Fails closed if redaction returns an error.
+func redactText(s string) string {
+	if s == "" {
+		return ""
+	}
+	redacted, _, err := redactor.New().RedactString(s)
+	if err != nil {
+		return "[redacted: redaction error]"
+	}
+	return redacted
 }
 
-func (p *DefaultHotpathPort) FuzzAndBench(_ context.Context, _, unitID string) (bool, string, error) {
-	return false, "", fmt.Errorf("%w: fuzz/bench step is unimplemented; run 'gograft fuzz --unit %s' and 'gograft bench --unit %s' instead", ErrNotSupported, unitID, unitID)
+func (p *DefaultHotpathPort) ReplayAndDiff(ctx context.Context, dir, unitID string, opts VerifyOptions) (bool, string, error) {
+	if strings.TrimSpace(opts.Target) == "" {
+		return false, "", fmt.Errorf("target is required for replay/diff (pass --target <url|bin>, or run 'gograft replay --unit %s')", unitID)
+	}
+
+	out, err := diff.New(nil).Run(ctx, diff.Input{
+		UnitID: unitID,
+		Target: opts.Target,
+		Mode:   opts.Mode,
+		Dir:    dir,
+	})
+	if err != nil {
+		msg := redactText(err.Error())
+		return false, "", fmt.Errorf("%s", msg)
+	}
+	if out == nil {
+		return false, "", fmt.Errorf("replay/diff returned empty result for unit %q", unitID)
+	}
+
+	summary := redactText(out.Summary)
+	if out.TotalCases == 0 {
+		if summary == "" {
+			summary = fmt.Sprintf("FAIL: 0/0 cases evaluated for unit %q (zero cases is a failure)", unitID)
+		}
+		return false, summary, fmt.Errorf("%s", summary)
+	}
+	if !out.Passed || out.MismatchedCases > 0 || len(out.Mismatches) > 0 {
+		if summary == "" {
+			summary = fmt.Sprintf("FAIL: %d/%d cases mismatched for unit %q", out.MismatchedCases, out.TotalCases, unitID)
+		}
+		if len(out.Mismatches) > 0 {
+			first := out.Mismatches[0]
+			detail := redactText(first.Message)
+			if detail == "" {
+				detail = redactText(first.Error)
+			}
+			if detail != "" {
+				summary = fmt.Sprintf("%s (first mismatch %s: %s)", summary, first.CaseID, detail)
+			} else {
+				summary = fmt.Sprintf("%s (first mismatch %s)", summary, first.CaseID)
+			}
+		}
+		return false, summary, fmt.Errorf("%s", summary)
+	}
+
+	return true, summary, nil
 }
 
-func (p *DefaultHotpathPort) RunGate(_ context.Context, _, unitID string) (bool, string, error) {
-	return false, "", fmt.Errorf("%w: quality gate step is unimplemented; run 'gograft gate --unit %s' instead", ErrNotSupported, unitID)
+func (p *DefaultHotpathPort) FuzzAndBench(ctx context.Context, dir, unitID string, opts VerifyOptions) (bool, string, error) {
+	if strings.TrimSpace(opts.Target) == "" {
+		return false, "", fmt.Errorf("target is required for fuzz/bench (pass --target <url|bin>, or run 'gograft fuzz --unit %s' and 'gograft bench --unit %s')", unitID, unitID)
+	}
+
+	fuzzOut, err := fuzz.New(nil).Run(ctx, fuzz.Input{
+		UnitID:       unitID,
+		Target:       opts.Target,
+		Dir:          dir,
+		OriginalCmd:  opts.OriginalCmd,
+		OriginalURL:  opts.OriginalURL,
+		OriginalCwd:  opts.OriginalCwd,
+		EnvAllowlist: append([]string(nil), opts.EnvAllowlist...),
+		AllowNetwork: opts.AllowNetwork,
+	})
+	if err != nil {
+		msg := redactText(err.Error())
+		return false, "", fmt.Errorf("differential fuzz failed: %s", msg)
+	}
+	if fuzzOut == nil {
+		return false, "", fmt.Errorf("differential fuzz returned empty result for unit %q", unitID)
+	}
+	fuzzSummary := redactText(fuzzOut.Summary)
+	if !fuzzOut.Passed || fuzzOut.DivergencesCount > 0 {
+		if fuzzSummary == "" {
+			fuzzSummary = fmt.Sprintf("FAIL: differential fuzz detected %d divergence(s) for unit %q", fuzzOut.DivergencesCount, unitID)
+		}
+		return false, fuzzSummary, fmt.Errorf("%s", fuzzSummary)
+	}
+
+	benchOut, err := bench.New(nil).Run(ctx, bench.Input{
+		UnitID:       unitID,
+		Target:       opts.Target,
+		Dir:          dir,
+		OriginalCmd:  opts.OriginalCmd,
+		OriginalURL:  opts.OriginalURL,
+		OriginalCwd:  opts.OriginalCwd,
+		EnvAllowlist: append([]string(nil), opts.EnvAllowlist...),
+		AllowNetwork: opts.AllowNetwork,
+	})
+	if err != nil {
+		msg := redactText(err.Error())
+		return false, fuzzSummary, fmt.Errorf("benchmark failed: %s", msg)
+	}
+	if benchOut == nil {
+		return false, fuzzSummary, fmt.Errorf("benchmark returned empty result for unit %q", unitID)
+	}
+	benchSummary := redactText(benchOut.Summary)
+	return true, redactText(fmt.Sprintf("%s; %s", fuzzSummary, benchSummary)), nil
+}
+
+func (p *DefaultHotpathPort) RunGate(ctx context.Context, dir, unitID string, opts VerifyOptions) (gatePassed bool, summary string, err error) {
+	if strings.TrimSpace(opts.Target) == "" {
+		return false, "", fmt.Errorf("target is required for quality gate (pass --target <url|bin>, or run 'gograft gate --unit %s')", unitID)
+	}
+
+	if err := gitutil.RequireCleanTree(ctx, dir); err != nil {
+		return false, "", fmt.Errorf("%s", redactText(err.Error()))
+	}
+	commitSHA, err := gitutil.ResolveCommitSHA(ctx, dir)
+	if err != nil {
+		return false, "", fmt.Errorf("%s", redactText(err.Error()))
+	}
+
+	store := state.NewStore(dir)
+	unit, err := store.GetUnit(unitID)
+	if err != nil {
+		return false, "", fmt.Errorf("failed to load unit %q for gate: %s", unitID, redactText(err.Error()))
+	}
+
+	if unit.Metadata == nil {
+		unit.Metadata = make(map[string]any)
+	}
+	prevTarget, hadPrevTarget := unit.Metadata["target"]
+	prevMode, hadPrevMode := unit.Metadata["comparison_mode"]
+	unit.Metadata["target"] = opts.Target
+	if opts.Mode != "" {
+		unit.Metadata["comparison_mode"] = opts.Mode
+	}
+	if err := store.SaveUnit(unit); err != nil {
+		return false, "", fmt.Errorf("failed to persist target metadata for gate: %s", redactText(err.Error()))
+	}
+	defer func() {
+		if gatePassed {
+			return
+		}
+		if hadPrevTarget {
+			unit.Metadata["target"] = prevTarget
+		} else {
+			delete(unit.Metadata, "target")
+		}
+		if opts.Mode != "" {
+			if hadPrevMode {
+				unit.Metadata["comparison_mode"] = prevMode
+			} else {
+				delete(unit.Metadata, "comparison_mode")
+			}
+		}
+		_ = store.SaveUnit(unit)
+	}()
+
+	profileName := string(adapterkit.ProfileFull)
+	if unit.EvidenceProfile != "" {
+		profileName = string(unit.EvidenceProfile)
+	}
+
+	gateOut, err := gate.New(gate.NewDefaultGatePort(unitID)).Run(ctx, gate.Input{
+		UnitID:  unitID,
+		Profile: profileName,
+		Dir:     dir,
+	})
+	if err != nil {
+		return false, "", fmt.Errorf("%s", redactText(err.Error()))
+	}
+	if gateOut == nil {
+		return false, "", fmt.Errorf("quality gate returned empty result for unit %q", unitID)
+	}
+
+	summary = redactText(gateOut.Summary)
+	if !gateOut.Passed {
+		if summary == "" {
+			summary = fmt.Sprintf("quality gate failed for unit %q", unitID)
+		}
+		return false, summary, fmt.Errorf("%s", summary)
+	}
+	if !gitutil.IsValidCommitSHA(gateOut.CommitSHA) {
+		return false, summary, fmt.Errorf("quality gate returned invalid commit SHA %q", gateOut.CommitSHA)
+	}
+	if gateOut.CommitSHA != commitSHA {
+		return false, summary, fmt.Errorf("quality gate commit SHA %q does not match HEAD %q", gateOut.CommitSHA, commitSHA)
+	}
+	if !gateOut.EvidenceSaved {
+		return false, summary, fmt.Errorf("quality gate passed checks but failed to save commit-tied evidence for unit %q", unitID)
+	}
+
+	shortSHA := gateOut.CommitSHA
+	if len(shortSHA) > 12 {
+		shortSHA = shortSHA[:12]
+	}
+	summary = redactText(fmt.Sprintf("%s (commit %s, profile %s, profile_version %s)", gateOut.Summary, shortSHA, gateOut.Profile, adapterkit.CurrentProfileVersion))
+	return true, summary, nil
 }
 
 func (p *DefaultHotpathPort) EnableShadow(_ context.Context, _, unitID string) error {

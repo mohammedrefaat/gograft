@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/mohammedrefaat/gograft/internal/app/hotpath"
@@ -25,6 +29,13 @@ func TestCLI_Go_Help(t *testing.T) {
 	assert.Contains(t, out, "gograft go")
 	assert.Contains(t, out, "--unit, -u")
 	assert.Contains(t, out, "--function, -f")
+	assert.Contains(t, out, "--target, -t")
+	assert.Contains(t, out, "--original-cmd")
+	assert.Contains(t, out, "--original-url")
+	assert.Contains(t, out, "--original-cwd")
+	assert.Contains(t, out, "--env-allow")
+	assert.Contains(t, out, "--allow-network")
+	assert.Contains(t, out, "--mode")
 	assert.Contains(t, out, "--dir, -d")
 	assert.Contains(t, out, "--json")
 	assert.Contains(t, out, "Exit Codes:")
@@ -290,4 +301,113 @@ func TestCLI_Go_JSONOutput(t *testing.T) {
 	assert.Equal(t, hotpath.PipelineStatusPausedForImplementation, report.Status)
 	assert.NotEmpty(t, report.Steps)
 	assert.Contains(t, report.HumanActionRequired, "bridges/pkg/pricing/handlers_impl.go")
+}
+
+func TestCLI_Go_RealVerificationPipeline(t *testing.T) {
+	origSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"tax":42}`))
+	}))
+	defer origSrv.Close()
+
+	matchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"tax":42}`))
+	}))
+	defer matchSrv.Close()
+
+	wrongSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"tax":999}`))
+	}))
+	defer wrongSrv.Close()
+
+	// Build a deliberately failing CLI target.
+	binDir := t.TempDir()
+	srcPath := filepath.Join(binDir, "main.go")
+	require.NoError(t, os.WriteFile(srcPath, []byte("package main\nimport \"os\"\nfunc main() { os.Exit(2) }\n"), 0644))
+	binPath := filepath.Join(binDir, "wrong")
+	if runtime.GOOS == "windows" {
+		binPath += ".exe"
+	}
+	buildCmd := exec.Command("go", "build", "-o", binPath, srcPath)
+	buildOut, err := buildCmd.CombinedOutput()
+	require.NoError(t, err, "go build failed: %s", string(buildOut))
+
+	tests := []struct {
+		name         string
+		caseLine     string
+		extraFlags   []string
+		wantStepFail string
+		wantErrIn    string
+		wantStepOK   string
+	}{
+		{
+			name:         "wrong HTTP target stops at replay_diff and leaves unit Ready",
+			caseLine:     `{"case_id":"c1","unit_id":"pkg/tax","input":{"method":"GET","path":"/tax"},"expected_output":{"status_code":200,"body":"{\"tax\":42}"}}` + "\n",
+			extraFlags:   []string{"--target=" + wrongSrv.URL, "--mode=http_contract"},
+			wantStepFail: "[FAIL]  replay_diff",
+			wantErrIn:    "FAIL: 1/1",
+		},
+		{
+			name:         "non-zero exit CLI target stops at replay_diff and leaves unit Ready",
+			caseLine:     `{"case_id":"c1","unit_id":"pkg/tax","input":{"argv":[]},"expected_output":{"exit_code":0,"stdout":"42\n"}}` + "\n",
+			extraFlags:   []string{"--target=" + binPath},
+			wantStepFail: "[FAIL]  replay_diff",
+			wantErrIn:    "FAIL: 1/1",
+		},
+		{
+			name:         "matching HTTP target without original spec passes replay_diff and stops at fuzz_bench",
+			caseLine:     `{"case_id":"c1","unit_id":"pkg/tax","input":{"method":"GET","path":"/tax"},"expected_output":{"status_code":200,"body":"{\"tax\":42}"}}` + "\n",
+			extraFlags:   []string{"--target=" + matchSrv.URL, "--mode=http_contract"},
+			wantStepOK:   "[OK]    replay_diff",
+			wantStepFail: "[FAIL]  fuzz_bench",
+			wantErrIn:    "no recorded original command or URL",
+		},
+		{
+			name:         "matching original and target pass replay_diff and fuzz_bench and stop at gate on non-git dir",
+			caseLine:     `{"case_id":"c1","unit_id":"pkg/tax","input":{"method":"GET","path":"/tax"},"expected_output":{"status_code":200,"body":"{\"tax\":42}"}}` + "\n",
+			extraFlags:   []string{"--target=" + matchSrv.URL, "--original-url=" + origSrv.URL, "--mode=http_contract"},
+			wantStepOK:   "[OK]    fuzz_bench",
+			wantStepFail: "[FAIL]  gate",
+			wantErrIn:    "check working tree",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			unitID := "pkg/tax"
+			wsDir := setupHotpathWorkspace(t, unitID)
+			seedHotpathUnit(t, wsDir, unitID, adapterkit.StateReady)
+
+			casesPath := filepath.Join(wsDir, ".gograft", "cases", filepath.FromSlash(unitID)+".jsonl")
+			require.NoError(t, os.MkdirAll(filepath.Dir(casesPath), 0755))
+			require.NoError(t, os.WriteFile(casesPath, []byte(tc.caseLine), 0644))
+
+			implPath := filepath.Join(wsDir, "bridges", filepath.FromSlash(unitID), "handlers_impl.go")
+			require.NoError(t, os.WriteFile(implPath, []byte("package main\ntype HandlersImpl struct{}\n"), 0644))
+
+			args := append([]string{"go", "--unit=" + unitID, "--dir=" + wsDir}, tc.extraFlags...)
+			var stdout, stderr bytes.Buffer
+			err := runCLI(args, &stdout, &stderr)
+			require.Error(t, err)
+			assert.Equal(t, ExitCodeFail, GetExitCode(err))
+			assert.Contains(t, err.Error(), tc.wantErrIn)
+
+			out := stdout.String()
+			assert.Contains(t, out, tc.wantStepFail)
+			if tc.wantStepOK != "" {
+				assert.Contains(t, out, tc.wantStepOK)
+			}
+			assert.NotContains(t, out, "0 replay mismatches")
+			assert.NotContains(t, out, "ready_for_approval")
+
+			u, getErr := state.NewStore(wsDir).GetUnit(unitID)
+			require.NoError(t, getErr)
+			assert.Equal(t, adapterkit.StateReady, u.State)
+		})
+	}
 }

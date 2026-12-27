@@ -917,9 +917,24 @@ func TestMCP_MarkVerified_RejectsStaleEvidenceProfile(t *testing.T) {
 }
 
 func TestMCP_Hotpath_FailClosed(t *testing.T) {
+	wrongSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":false}`))
+	}))
+	defer wrongSrv.Close()
+
+	matchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer matchSrv.Close()
+
 	tests := []struct {
 		name       string
 		unitID     string
+		extraArgs  map[string]any
 		setup      func(t *testing.T, tempDir string, store *state.Store)
 		wantSubstr string
 		check      func(t *testing.T, tempDir string, store *state.Store)
@@ -947,7 +962,7 @@ func TestMCP_Hotpath_FailClosed(t *testing.T) {
 			},
 		},
 		{
-			name:   "implemented unit stops at unimplemented replay step with IsError",
+			name:   "implemented unit without target fails closed at replay_diff with IsError",
 			unitID: "pkg/auth",
 			setup: func(t *testing.T, tempDir string, store *state.Store) {
 				u, err := store.Transition("pkg/auth", adapterkit.StateRecorded, state.TransitionOptions{})
@@ -972,6 +987,62 @@ func TestMCP_Hotpath_FailClosed(t *testing.T) {
 				assert.Equal(t, adapterkit.StateReady, u.State)
 			},
 		},
+		{
+			name:   "wrong target stops at replay_diff with IsError and leaves state Ready",
+			unitID: "pkg/auth",
+			extraArgs: map[string]any{
+				"target": wrongSrv.URL,
+				"mode":   "http_contract",
+			},
+			setup: func(t *testing.T, tempDir string, store *state.Store) {
+				_, err := store.Transition("pkg/auth", adapterkit.StateRecorded, state.TransitionOptions{})
+				require.NoError(t, err)
+				_, err = store.Transition("pkg/auth", adapterkit.StateReady, state.TransitionOptions{})
+				require.NoError(t, err)
+
+				casesPath := filepath.Join(tempDir, ".gograft", "cases", "pkg", "auth.jsonl")
+				require.NoError(t, os.MkdirAll(filepath.Dir(casesPath), 0755))
+				require.NoError(t, os.WriteFile(casesPath, []byte(`{"case_id":"c1","input":{"method":"GET","path":"/auth"},"expected_output":{"status_code":200,"body":"{\"ok\":true}"}}`+"\n"), 0644))
+
+				implPath := filepath.Join(tempDir, "bridges", "pkg", "auth", "handlers_impl.go")
+				require.NoError(t, os.MkdirAll(filepath.Dir(implPath), 0755))
+				require.NoError(t, os.WriteFile(implPath, []byte("package main\ntype HandlersImpl struct{}\n"), 0644))
+			},
+			wantSubstr: "FAIL: 1/1",
+			check: func(t *testing.T, tempDir string, store *state.Store) {
+				u, err := store.GetUnit("pkg/auth")
+				require.NoError(t, err)
+				assert.Equal(t, adapterkit.StateReady, u.State)
+			},
+		},
+		{
+			name:   "matching target without original spec advances past replay_diff and stops at fuzz_bench",
+			unitID: "pkg/auth",
+			extraArgs: map[string]any{
+				"target": matchSrv.URL,
+				"mode":   "http_contract",
+			},
+			setup: func(t *testing.T, tempDir string, store *state.Store) {
+				_, err := store.Transition("pkg/auth", adapterkit.StateRecorded, state.TransitionOptions{})
+				require.NoError(t, err)
+				_, err = store.Transition("pkg/auth", adapterkit.StateReady, state.TransitionOptions{})
+				require.NoError(t, err)
+
+				casesPath := filepath.Join(tempDir, ".gograft", "cases", "pkg", "auth.jsonl")
+				require.NoError(t, os.MkdirAll(filepath.Dir(casesPath), 0755))
+				require.NoError(t, os.WriteFile(casesPath, []byte(`{"case_id":"c1","input":{"method":"GET","path":"/auth"},"expected_output":{"status_code":200,"body":"{\"ok\":true}"}}`+"\n"), 0644))
+
+				implPath := filepath.Join(tempDir, "bridges", "pkg", "auth", "handlers_impl.go")
+				require.NoError(t, os.MkdirAll(filepath.Dir(implPath), 0755))
+				require.NoError(t, os.WriteFile(implPath, []byte("package main\ntype HandlersImpl struct{}\n"), 0644))
+			},
+			wantSubstr: "no recorded original command or URL",
+			check: func(t *testing.T, tempDir string, store *state.Store) {
+				u, err := store.GetUnit("pkg/auth")
+				require.NoError(t, err)
+				assert.Equal(t, adapterkit.StateReady, u.State)
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -982,11 +1053,15 @@ func TestMCP_Hotpath_FailClosed(t *testing.T) {
 			server := mcp.NewServer()
 			server.WorkspaceRoot = tempDir
 
-			args, _ := json.Marshal(map[string]any{
+			payload := map[string]any{
 				"unit_id":  tc.unitID,
 				"function": "login",
 				"dir":      tempDir,
-			})
+			}
+			for k, v := range tc.extraArgs {
+				payload[k] = v
+			}
+			args, _ := json.Marshal(payload)
 			params, _ := json.Marshal(mcp.ToolCallParams{
 				Name:      "hotpath",
 				Arguments: args,
