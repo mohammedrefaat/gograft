@@ -1,10 +1,29 @@
 package profile
 
+import "time"
+
 // Input defines parameters for the profile use-case.
 type Input struct {
-	UnitID string `json:"unit_id"`
-	Top    int    `json:"top"` // default: 10
-	Dir    string `json:"dir"`
+	UnitID      string        `json:"unit_id"`
+	Top         int           `json:"top"` // default: 10
+	Dir         string        `json:"dir"`
+	Cmd         string        `json:"cmd,omitempty"`
+	Language    string        `json:"language,omitempty"`
+	Cwd         string        `json:"cwd,omitempty"`
+	Timeout     time.Duration `json:"-"`
+	ProfileFile string        `json:"profile_file,omitempty"`
+}
+
+// RunOptions carries resolved execution options for profiling a unit.
+type RunOptions struct {
+	Dir         string
+	UnitID      string
+	Language    string
+	Top         int
+	Cmd         string
+	Cwd         string
+	Timeout     time.Duration
+	ProfileFile string
 }
 
 // Candidate represents a profiled hot function evaluated for migration suitability.
