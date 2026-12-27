@@ -28,13 +28,21 @@ func TestCLI_BenchHelp(t *testing.T) {
 	assert.Contains(t, out, "--iterations, -n")
 	assert.Contains(t, out, "--warmup")
 	assert.Contains(t, out, "--target, -t")
+	assert.Contains(t, out, "--original-cmd")
+	assert.Contains(t, out, "--original-url")
+	assert.Contains(t, out, "--original-cwd")
+	assert.Contains(t, out, "--env-allow")
+	assert.Contains(t, out, "--allow-network")
 	assert.Contains(t, out, "--dir, -d")
 	assert.Contains(t, out, "--json")
 	assert.Contains(t, out, "Exit Codes:")
 }
 
 func TestCLI_BenchValidationErrors(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir, server := setupBenchWorkspace(t, "pkg/test")
+	defer server.Close()
+
+	emptyDir := t.TempDir()
 
 	tests := []struct {
 		name     string
@@ -55,10 +63,57 @@ func TestCLI_BenchValidationErrors(t *testing.T) {
 			wantErr:  "flag --target (-t) is required",
 		},
 		{
+			name:     "invalid_iterations",
+			args:     []string{"bench", "--unit=pkg/test", "--target=" + server.URL, "--iterations=0", "--dir=" + tempDir},
+			wantCode: ExitCodeUsage,
+			wantErr:  "must be positive",
+		},
+		{
+			name:     "negative_warmup",
+			args:     []string{"bench", "--unit=pkg/test", "--target=" + server.URL, "--warmup=-1", "--dir=" + tempDir},
+			wantCode: ExitCodeUsage,
+			wantErr:  "must be non-negative",
+		},
+		{
+			name:     "empty_original_cmd",
+			args:     []string{"bench", "--unit=pkg/test", "--target=" + server.URL, "--original-cmd=", "--dir=" + tempDir},
+			wantCode: ExitCodeUsage,
+			wantErr:  "--original-cmd cannot be empty",
+		},
+		{
+			name:     "both_original_cmd_and_url",
+			args:     []string{"bench", "--unit=pkg/test", "--target=" + server.URL, "--original-cmd=echo hi", "--original-url=" + server.URL, "--dir=" + tempDir},
+			wantCode: ExitCodeUsage,
+			wantErr:  "cannot specify both --original-cmd and --original-url",
+		},
+		{
+			name:     "zero_cases_fails_closed",
+			args:     []string{"bench", "--unit=pkg/test", "--target=" + server.URL, "--dir=" + emptyDir},
+			wantCode: ExitCodeInternal,
+			wantErr:  "no benchmark cases found",
+		},
+		{
 			name:     "nonexistent_target",
 			args:     []string{"bench", "--unit=pkg/test", "--target=" + filepath.Join(tempDir, "missing-bin"), "--dir=" + tempDir},
 			wantCode: ExitCodeInternal,
 			wantErr:  "does not exist or is not executable",
+		},
+		{
+			name:     "failing_original_cmd",
+			args:     []string{"bench", "--unit=pkg/test", "--target=" + filepath.Join(tempDir, "missing-bin"), "--original-cmd=definitely-missing-original-bin", "--dir=" + tempDir},
+			wantCode: ExitCodeInternal,
+		},
+		{
+			name:     "transport_mismatch_original_cmd_with_http_target",
+			args:     []string{"bench", "--unit=pkg/test", "--target=" + server.URL, "--original-cmd=echo hi", "--dir=" + tempDir},
+			wantCode: ExitCodeInternal,
+			wantErr:  "transport mismatch",
+		},
+		{
+			name:     "override_without_unit_original",
+			args:     []string{"bench", "--unit=pkg/test", "--target=" + server.URL, "--original-cwd=sub", "--dir=" + tempDir},
+			wantCode: ExitCodeInternal,
+			wantErr:  "has no recorded original command or URL",
 		},
 		{
 			name:     "invalid_flag",
@@ -78,12 +133,12 @@ func TestCLI_BenchValidationErrors(t *testing.T) {
 			}
 			assert.NotContains(t, stdout.String(), "Benchmark Report")
 			assert.NotContains(t, stdout.String(), "speedup_ratio")
-			assert.NotContains(t, stdout.String(), "2.5")
 		})
 	}
 }
 
 func setupBenchWorkspace(t *testing.T, unitID string) (string, *httptest.Server) {
+	t.Helper()
 	tempDir := t.TempDir()
 
 	casesDir := filepath.Join(tempDir, ".gograft", "cases", filepath.Dir(unitID))
@@ -147,7 +202,6 @@ func TestCLI_BenchDogfoodService(t *testing.T) {
 		assert.NotContains(t, out, "Performance Comparison")
 		assert.NotContains(t, out, "Speedup Ratio")
 		assert.NotContains(t, out, "Original Runtime")
-		assert.NotContains(t, out, "2.5")
 		assert.Contains(t, out, "p50 Latency")
 		assert.Contains(t, out, "p95 Latency")
 		assert.Contains(t, out, "p99 Latency")
@@ -196,6 +250,73 @@ func TestCLI_BenchDogfoodService(t *testing.T) {
 		// Confirm report was persisted under .gograft/reports/bench_pkg_currency.json
 		reportPath := filepath.Join(tempDir, ".gograft", "reports", "bench_pkg_currency.json")
 		assert.FileExists(t, reportPath)
+	})
+}
+
+func TestCLI_BenchComparativeHTTP(t *testing.T) {
+	tempDir, fastGo := setupBenchWorkspace(t, "pkg/currency")
+	defer fastGo.Close()
+
+	slowOrig := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"result":108.7}`))
+	}))
+	defer slowOrig.Close()
+
+	t.Run("json_comparative", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		err := runCLI([]string{
+			"bench",
+			"--unit=pkg/currency",
+			"--target=" + fastGo.URL,
+			"--original-url=" + slowOrig.URL,
+			"--iterations=4",
+			"--warmup=1",
+			"--dir=" + tempDir,
+			"--json",
+		}, &stdout, &stderr)
+		require.NoError(t, err)
+
+		jsonData := stdout.Bytes()
+		require.NoError(t, schemas.ValidateV2("bench.report.schema.json", jsonData))
+
+		var report struct {
+			Original struct {
+				P50NS float64 `json:"p50_ns"`
+			} `json:"original"`
+			Go struct {
+				P50NS float64 `json:"p50_ns"`
+			} `json:"go"`
+			SpeedupRatio float64 `json:"speedup_ratio"`
+		}
+		require.NoError(t, json.Unmarshal(jsonData, &report))
+		assert.GreaterOrEqual(t, report.Original.P50NS, float64(30*time.Millisecond))
+		assert.Greater(t, report.SpeedupRatio, 2.0)
+
+		reportPath := filepath.Join(tempDir, ".gograft", "reports", "bench_pkg_currency.json")
+		assert.FileExists(t, reportPath)
+	})
+
+	t.Run("markdown_comparative", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		err := runCLI([]string{
+			"bench",
+			"--unit=pkg/currency",
+			"--target=" + fastGo.URL,
+			"--original-url=" + slowOrig.URL,
+			"--iterations=3",
+			"--warmup=1",
+			"--dir=" + tempDir,
+		}, &stdout, &stderr)
+		require.NoError(t, err)
+
+		out := stdout.String()
+		assert.Contains(t, out, "## Performance Comparison")
+		assert.Contains(t, out, "| Metric | Original | Ported Go |")
+		assert.Contains(t, out, "Speedup Ratio (`original.mean_ns / go.mean_ns`)")
+		assert.Contains(t, out, "Original Runtime")
 	})
 }
 
