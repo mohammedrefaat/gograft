@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -34,6 +35,8 @@ import (
 	"github.com/mohammedrefaat/gograft/internal/gate"
 	"github.com/mohammedrefaat/gograft/internal/gitutil"
 	"github.com/mohammedrefaat/gograft/internal/recorder"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
+	"github.com/mohammedrefaat/gograft/internal/shadow"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
@@ -1553,45 +1556,250 @@ func (s *Server) handleShadowStatus(ctx context.Context, args json.RawMessage) (
 		UnitID string `json:"unit_id"`
 		Dir    string `json:"dir"`
 	}
-	_ = json.Unmarshal(args, &input)
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &input); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	if input.UnitID != "" && !isSafeShadowUnitID(input.UnitID) {
+		return nil, fmt.Errorf("FORBIDDEN: invalid unit_id %q", input.UnitID)
+	}
 	dir := resolveWorkspaceDir(input.Dir)
 
 	store := state.NewStore(dir)
-	units, _ := store.ListUnits()
+	units, err := store.ListUnits()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list units: %w", err)
+	}
 
-	type unitShadowInfo struct {
-		UnitID          string `json:"unit_id"`
-		Status          string `json:"status"`
-		RequestsCount   int    `json:"requests_count"`
+	red := redactor.New()
+
+	type shadowMismatchSummary struct {
+		ReportID        string `json:"report_id,omitempty"`
+		CaseID          string `json:"case_id,omitempty"`
+		Status          string `json:"status,omitempty"`
+		Summary         string `json:"summary,omitempty"`
+		CreatedAt       string `json:"created_at,omitempty"`
 		MismatchesCount int    `json:"mismatches_count"`
 	}
-	var shadowUnits []unitShadowInfo
-	active := false
+
+	const maxRecentMismatches = 5
+	const maxSummaryRunes = 200
+	truncateRunes := func(val string, limit int) string {
+		r := []rune(val)
+		if len(r) <= limit {
+			return val
+		}
+		return string(r[:limit]) + "..."
+	}
+	redactAndSanitize := func(val string) (string, error) {
+		if val == "" {
+			return "", nil
+		}
+		redVal, _, err := red.RedactString(val)
+		if err != nil {
+			return "", err
+		}
+		return s.sanitizer.SanitizeString(truncateRunes(redVal, maxSummaryRunes)), nil
+	}
+
+	mismatchesByUnit := make(map[string]int)
+	recentByUnit := make(map[string][]shadowMismatchSummary)
+	shadowLogPath := filepath.Join(dir, filepath.FromSlash(shadow.DefaultReportsPath))
+	shadowLogPresent := false
+	shadowLogStatus := "not yet generated"
+
+	logFile, err := os.Open(shadowLogPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("failed to read shadow mismatch log %s: %w", shadow.DefaultReportsPath, err)
+		}
+	} else {
+		shadowLogPresent = true
+		shadowLogStatus = "present"
+		func() {
+			defer logFile.Close()
+			scanner := bufio.NewScanner(logFile)
+			scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+			lineNum := 0
+			for scanner.Scan() {
+				lineNum++
+				line := strings.TrimSpace(scanner.Text())
+				if line == "" {
+					continue
+				}
+				var rec shadow.MismatchRecord
+				if uErr := json.Unmarshal([]byte(line), &rec); uErr != nil {
+					err = fmt.Errorf("malformed shadow mismatch log at line %d: %w", lineNum, uErr)
+					return
+				}
+				unitKey := rec.UnitID
+				if unitKey == "" {
+					unitKey = "global"
+				}
+				mismatchesByUnit[unitKey]++
+				if (input.UnitID == "" || unitKey == input.UnitID) && len(recentByUnit[unitKey]) < maxRecentMismatches {
+					repID, rErr := redactAndSanitize(rec.ReportID)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch report_id: %w", rErr)
+						return
+					}
+					caseID, rErr := redactAndSanitize(rec.CaseID)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch case_id: %w", rErr)
+						return
+					}
+					statusStr, rErr := redactAndSanitize(rec.Status)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch status: %w", rErr)
+						return
+					}
+					summaryStr, rErr := redactAndSanitize(rec.Summary)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch summary: %w", rErr)
+						return
+					}
+					createdAt, rErr := redactAndSanitize(rec.CreatedAt)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch created_at: %w", rErr)
+						return
+					}
+					recentByUnit[unitKey] = append(recentByUnit[unitKey], shadowMismatchSummary{
+						ReportID:        repID,
+						CaseID:          caseID,
+						Status:          statusStr,
+						Summary:         summaryStr,
+						CreatedAt:       createdAt,
+						MismatchesCount: len(rec.Mismatches),
+					})
+				}
+			}
+			if scanErr := scanner.Err(); scanErr != nil {
+				err = fmt.Errorf("failed to scan shadow mismatch log %s: %w", shadow.DefaultReportsPath, scanErr)
+			}
+		}()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	unitByID := make(map[string]*adapterkit.Unit, len(units))
+	unitIDSet := make(map[string]struct{}, len(units)+len(mismatchesByUnit))
 	for _, u := range units {
 		if input.UnitID != "" && u.ID != input.UnitID {
 			continue
 		}
+		unitByID[u.ID] = u
+		unitIDSet[u.ID] = struct{}{}
+	}
+	for uid := range mismatchesByUnit {
+		if input.UnitID != "" && uid != input.UnitID {
+			continue
+		}
+		unitIDSet[uid] = struct{}{}
+	}
+
+	orderedIDs := make([]string, 0, len(unitIDSet))
+	for uid := range unitIDSet {
+		orderedIDs = append(orderedIDs, uid)
+	}
+	sort.Strings(orderedIDs)
+
+	type localShadowState struct {
+		Active          bool  `json:"active"`
+		RequestsTotal   int64 `json:"requests_total"`
+		Shadowed        int64 `json:"requests_shadowed"`
+		OverflowDropped int64 `json:"overflow_dropped"`
+		Mismatches      int64 `json:"mismatches_count"`
+	}
+
+	type unitShadowInfo struct {
+		UnitID           string                  `json:"unit_id"`
+		Status           string                  `json:"status"`
+		MetricsPresent   bool                    `json:"metrics_present"`
+		RequestsCount    int                     `json:"requests_count"`
+		ShadowedCount    int                     `json:"shadowed_count,omitempty"`
+		OverflowDropped  int                     `json:"overflow_dropped,omitempty"`
+		MismatchesCount  int                     `json:"mismatches_count"`
+		RecentMismatches []shadowMismatchSummary `json:"recent_mismatches,omitempty"`
+	}
+
+	localDir := filepath.Join(dir, ".gograft", "local")
+	shadowUnits := make([]unitShadowInfo, 0, len(orderedIDs))
+	active := false
+	totalMismatches := 0
+
+	for _, uid := range orderedIDs {
 		status := "inactive"
-		if u.State == adapterkit.StateShadow {
+		if u := unitByID[uid]; u != nil && u.State == adapterkit.StateShadow {
 			status = "active"
 			active = true
 		}
-		shadowUnits = append(shadowUnits, unitShadowInfo{
-			UnitID:          u.ID,
-			Status:          status,
-			RequestsCount:   0,
-			MismatchesCount: 0,
-		})
+
+		info := unitShadowInfo{
+			UnitID:           s.sanitizer.SanitizeString(uid),
+			Status:           status,
+			MismatchesCount:  mismatchesByUnit[uid],
+			RecentMismatches: recentByUnit[uid],
+		}
+
+		if isSafeShadowUnitID(uid) {
+			candidate := filepath.Join(localDir, filepath.FromSlash(uid)+".shadow.json")
+			if rel, relErr := filepath.Rel(localDir, candidate); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				stateBytes, sErr := os.ReadFile(candidate)
+				if sErr == nil {
+					var st localShadowState
+					if uErr := json.Unmarshal(stateBytes, &st); uErr != nil {
+						return nil, fmt.Errorf("malformed shadow state for unit %q: %w", uid, uErr)
+					}
+					info.MetricsPresent = true
+					info.RequestsCount = int(st.RequestsTotal)
+					info.ShadowedCount = int(st.Shadowed)
+					info.OverflowDropped = int(st.OverflowDropped)
+					if st.Active {
+						info.Status = "active"
+						active = true
+					}
+					if int(st.Mismatches) > info.MismatchesCount {
+						info.MismatchesCount = int(st.Mismatches)
+					}
+				} else if !errors.Is(sErr, os.ErrNotExist) {
+					return nil, fmt.Errorf("failed to read shadow state for unit %q: %w", uid, sErr)
+				}
+			}
+		}
+
+		totalMismatches += info.MismatchesCount
+		shadowUnits = append(shadowUnits, info)
 	}
 
 	res := map[string]any{
-		"shadow_active": active,
-		"units":         shadowUnits,
+		"shadow_active":          active,
+		"shadow_log_present":     shadowLogPresent,
+		"shadow_log_status":      shadowLogStatus,
+		"shadow_log_path":        shadow.DefaultReportsPath,
+		"total_mismatches_count": totalMismatches,
+		"units":                  shadowUnits,
 	}
-	data, _ := json.Marshal(res)
+	data, err := json.Marshal(res)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode shadow status: %w", err)
+	}
+	redacted, _, err := red.RedactJSON(data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to redact shadow status: %w", err)
+	}
 	return &ToolCallResult{
-		Content: []ContentItem{{Type: "text", Text: string(data)}},
+		Content: []ContentItem{{Type: "text", Text: s.sanitizer.WrapUntrusted(string(redacted))}},
 	}, nil
+}
+
+func isSafeShadowUnitID(unitID string) bool {
+	if unitID == "" || strings.ContainsRune(unitID, 0) || filepath.IsAbs(unitID) {
+		return false
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(unitID))
+	return cleaned != "." && cleaned != ".." && !strings.HasPrefix(cleaned, ".."+string(os.PathSeparator))
 }
 
 // 15. audit_code (read-only, sanitized)
