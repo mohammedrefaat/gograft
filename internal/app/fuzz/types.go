@@ -14,6 +14,11 @@ type Input struct {
 	PromoteFindings bool          `json:"promote_findings"`
 	Dir             string        `json:"dir"`
 	Target          string        `json:"target,omitempty"`
+	OriginalCmd     string        `json:"original_cmd,omitempty"`
+	OriginalURL     string        `json:"original_url,omitempty"`
+	OriginalCwd     string        `json:"original_cwd,omitempty"`
+	EnvAllowlist    []string      `json:"env_allow,omitempty"`
+	AllowNetwork    bool          `json:"allow_network,omitempty"`
 }
 
 // DivergenceRecord details a single behavioral divergence discovered by the fuzzer.

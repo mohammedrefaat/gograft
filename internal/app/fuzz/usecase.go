@@ -2,15 +2,17 @@ package fuzz
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
-)
 
-// ErrPromoteFindingsDisabled is returned while differential fuzzing against the original
-// is not yet implemented (P1.3), since promoted cases would hold wrong expected output.
-var ErrPromoteFindingsDisabled = fmt.Errorf("--promote-findings is disabled until differential fuzzing against the original is implemented (P1.3); promoted cases would contain wrong expected output")
+	"github.com/mohammedrefaat/gograft/internal/origrunner"
+	"github.com/mohammedrefaat/gograft/internal/state"
+	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
+)
 
 // UseCase coordinates differential fuzzing execution, divergence logging, and case promotion.
 type UseCase struct {
@@ -30,9 +32,6 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	if in.UnitID == "" {
 		return nil, fmt.Errorf("unit ID is required")
 	}
-	if in.PromoteFindings {
-		return nil, ErrPromoteFindingsDisabled
-	}
 	if strings.TrimSpace(in.Target) == "" {
 		return nil, fmt.Errorf("target is required for fuzzing (use --target)")
 	}
@@ -44,6 +43,22 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve directory path: %w", err)
+	}
+
+	unit, err := loadUnitOrStub(absDir, in.UnitID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load unit %q: %w", in.UnitID, err)
+	}
+
+	origSpec, err := origrunner.ResolveOriginalSpec(unit, origrunner.OverrideOptions{
+		Cmd:          in.OriginalCmd,
+		URL:          in.OriginalURL,
+		Cwd:          in.OriginalCwd,
+		EnvAllowlist: in.EnvAllowlist,
+		AllowNetwork: in.AllowNetwork,
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	runs := in.Runs
@@ -66,7 +81,7 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		return nil, fmt.Errorf("failed to load seed cases for unit %q: %w", in.UnitID, err)
 	}
 
-	corpusPath := filepath.Join(absDir, ".gograft", "cases", in.UnitID+".jsonl")
+	corpusPath := filepath.Join(absDir, ".gograft", "cases", filepath.FromSlash(in.UnitID)+".jsonl")
 
 	start := time.Now()
 	fuzzReq := FuzzExecutionRequest{
@@ -77,6 +92,8 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		MaxInputBytes: maxBytes,
 		Dir:           absDir,
 		Target:        in.Target,
+		OriginalSpec:  origSpec,
+		AllowNetwork:  in.AllowNetwork,
 		SeedCases:     seedCases,
 	}
 
@@ -146,6 +163,18 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	}
 
 	return output, nil
+}
+
+func loadUnitOrStub(dir, unitID string) (*adapterkit.Unit, error) {
+	store := state.NewStore(dir)
+	u, err := store.GetUnit(unitID)
+	if err != nil {
+		if errors.Is(err, state.ErrUnitNotFound) || os.IsNotExist(err) {
+			return &adapterkit.Unit{ID: unitID}, nil
+		}
+		return nil, err
+	}
+	return u, nil
 }
 
 // Run is a convenience function.

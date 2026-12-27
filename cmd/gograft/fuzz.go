@@ -3,17 +3,32 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/mohammedrefaat/gograft/internal/app/fuzz"
 	"github.com/mohammedrefaat/gograft/internal/redactor"
 )
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string {
+	return strings.Join(*s, ",")
+}
+
+func (s *stringSliceFlag) Set(val string) error {
+	for _, part := range strings.Split(val, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			*s = append(*s, trimmed)
+		}
+	}
+	return nil
+}
 
 func runFuzz(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("fuzz", flag.ContinueOnError)
@@ -22,7 +37,8 @@ func runFuzz(global *GlobalFlags, args []string, stdout, stderr io.Writer) error
 		fmt.Fprintf(stdout, `Usage:
   gograft fuzz [flags]
 
-Execute differential fuzzing against recorded cases and target implementation.
+Execute differential fuzzing by sending each mutated input to both the original
+and target implementations and comparing raw outputs.
 
 Flags:
   --unit, -u <id>        Migration unit identifier (required)
@@ -30,8 +46,13 @@ Flags:
   --runs, -r <N>         Maximum fuzzing runs/iterations (default: 100)
   --seed <int64>         Random seed for deterministic fuzz mutations
   --max-input-bytes <N>  Maximum mutated payload size in bytes (default: 4096)
-  --promote-findings     Disabled until P1.3 (differential fuzzing against original not yet implemented)
+  --promote-findings     Append divergent cases (with real original output, redacted) to .gograft/cases/<unit>.jsonl
   --target <url|bin>     Target executable or service base URL (required)
+  --original-cmd <cmd>   Original CLI command to execute (overrides recorded unit.original)
+  --original-url <url>   Original HTTP base URL to execute (overrides recorded unit.original)
+  --original-cwd <path>  Working directory relative to workspace root for original command
+  --env-allow <name>     Host env var name allowed through sandbox (repeatable or comma-separated)
+  --allow-network        Allow network access when executing original and target
   --dir, -d <path>       Path to workspace repository root (default: '.')
   --json                 Output fuzz report as JSON
   --help, -h             Show this help message
@@ -57,9 +78,18 @@ Exit Codes:
 
 	maxBytes := fs.Int("max-input-bytes", 4096, "Maximum mutated input payload size in bytes")
 
-	promoteFindings := fs.Bool("promote-findings", false, "Disabled until P1.3 (differential fuzzing against original not yet implemented)")
+	promoteFindings := fs.Bool("promote-findings", false, "Promote divergent cases with original output (redacted) to .gograft/cases/<unit>.jsonl")
 
 	target := fs.String("target", "", "Target executable or service base URL (required)")
+
+	originalCmd := fs.String("original-cmd", "", "Original CLI command to execute (overrides recorded unit.original)")
+	originalURL := fs.String("original-url", "", "Original HTTP base URL to execute (overrides recorded unit.original)")
+	originalCwd := fs.String("original-cwd", "", "Working directory relative to workspace root for original command")
+
+	var envAllow stringSliceFlag
+	fs.Var(&envAllow, "env-allow", "Host env var name allowed through sandbox (repeatable or comma-separated)")
+
+	allowNetwork := fs.Bool("allow-network", false, "Allow network access when executing original and target")
 
 	dirFlag := fs.String("dir", ".", "Path to workspace repository root")
 	fs.StringVar(dirFlag, "d", ".", "Path to workspace repository root (shorthand)")
@@ -82,9 +112,6 @@ Exit Codes:
 	if *unitID == "" {
 		return exitErrorf(ExitCodeUsage, "flag --unit (-u) is required")
 	}
-	if *promoteFindings {
-		return exitErrorf(ExitCodeUsage, "%s", fuzz.ErrPromoteFindingsDisabled)
-	}
 	if strings.TrimSpace(*target) == "" {
 		return exitErrorf(ExitCodeUsage, "flag --target is required")
 	}
@@ -104,6 +131,11 @@ Exit Codes:
 		PromoteFindings: *promoteFindings,
 		Dir:             absDir,
 		Target:          *target,
+		OriginalCmd:     normalizeOriginalCmd(*originalCmd),
+		OriginalURL:     *originalURL,
+		OriginalCwd:     *originalCwd,
+		EnvAllowlist:    []string(envAllow),
+		AllowNetwork:    *allowNetwork,
 	}
 
 	out, err := fuzz.Run(ctx, in)
@@ -112,11 +144,7 @@ Exit Codes:
 	}
 
 	if *jsonOutput {
-		data, err := json.MarshalIndent(out, "", "  ")
-		if err != nil {
-			return exitErrorf(ExitCodeInternal, "failed to serialize json output: %w", err)
-		}
-		redacted, err := redactor.RedactJSONBytes(data, "  ")
+		redacted, err := fuzz.MarshalRedactedReportJSON(out)
 		if err != nil {
 			return exitErrorf(ExitCodeInternal, "failed to redact json output: %w", err)
 		}
@@ -135,6 +163,23 @@ Exit Codes:
 	}
 
 	return nil
+}
+
+func normalizeOriginalCmd(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	// If --original-cmd is literally an existing file path (e.g. Windows
+	// C:\path\to\orig.exe), convert separators to '/' so recorder.SplitTokens
+	// does not consume backslashes as escape characters.
+	if info, err := os.Stat(raw); err == nil && !info.IsDir() {
+		slashed := filepath.ToSlash(raw)
+		if strings.ContainsAny(slashed, " \t") {
+			return `"` + slashed + `"`
+		}
+		return slashed
+	}
+	return raw
 }
 
 func formatFuzzTable(w io.Writer, out *fuzz.Output) {
