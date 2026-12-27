@@ -122,7 +122,8 @@
     },
     "speedup_ratio": {
       "type": "number",
-      "description": "Ratio of original latency to Go latency (e.g. 2.5 means 2.5x faster)."
+      "minimum": 0,
+      "description": "Ratio of original mean latency to Go mean latency: original.mean_ns / go.mean_ns (e.g. 2.5 means 2.5x faster). Omitted when no original was benchmarked or go.mean_ns is zero."
     },
     "iterations": {
       "type": "integer",
