@@ -11,7 +11,7 @@
 **Module:** `github.com/mohammedrefaat/gograft`
 **License:** Apache-2.0
 **Go version:** 1.27.5+ (see `go.mod`)
-**Status:** Active (v0.2.0) — all 33 CLI commands are wired with E2E coverage; 15 MCP tools over stdio (see [STATUS.md](STATUS.md)).
+**Status:** Active (v0.2.2) — all 33 CLI commands are wired with E2E coverage; 15 MCP tools over stdio (see [STATUS.md](STATUS.md)).
 
 ---
 
@@ -98,8 +98,8 @@ When you encounter an unsettled architectural question, **stop and append a shor
 Change only the files named in a task's Scope section. Anything else needs an ADR.
 
 ### 10. Evidence Profiles
-- **`replay`** profile: zero mismatches on recorded cases (used until M4).
-- **`full`** profile: every quality gate check required (default from M4 on).
+- **`replay`** profile: zero mismatches on recorded cases (requires `schema_version: "v2"` and `profile_version: "1.2.0"` as of `v0.2.2`).
+- **`full`** profile: every quality gate check required (default; requires `schema_version: "v2"` and `profile_version: "1.2.0"` as of `v0.2.2`).
 - A tagged release counts a unit as Completed only under `full`.
 
 ---

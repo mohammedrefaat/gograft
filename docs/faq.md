@@ -4,7 +4,7 @@
 **No.** `gograft` does not perform automatic AST translation or transpile legacy code into pseudo-Go. Automatic translators produce brittle, unidiomatic code that is difficult to maintain. With `gograft`, you or an AI agent write native, idiomatic Go, while `gograft` organizes the migration waves, records behavioral evidence from the original, deterministically replays cases, and verifies equivalence.
 
 ### What languages can gograft migrate?
-`gograft` `v0.2.0` supports:
+`gograft` `v0.2.2` supports:
 - **Go modernization:** Upgrading legacy Go (e.g. Go 1.12) to modern Go 1.27.5+ with standard tooling.
 - **Node.js / TypeScript:** Full support for CommonJS, ESM, Express/Fastify, and microservices.
 - **JavaScript:** Pure Node.js and JavaScript applications.
@@ -19,7 +19,7 @@ Per **Rule R-6**, parity is claimed **strictly and only for recorded and fuzzed 
 **Never.** Per **Rule R-1 (Human-Only Controls)**, the commands `approve`, `promote`, `lift`, and any production routing changes are CLI-only. They require human judgment and are strictly excluded from MCP tools and automated execution.
 
 ### How does secret redaction work?
-Secret redaction is **core-owned and fail-closed** (Rule R-4). Passwords, Bearer/Basic tokens, JWTs, API keys (Google `AIza...`, Stripe, SendGrid, npm, Twilio), AWS access/secret keys, URL credentials, private keys, and sensitive assignments are masked in-memory before writing to `.gograft/cases/`. Redaction cannot be disabled by third-party language adapters.
+Secret redaction is **core-owned and fail-closed** (Rule R-4). Passwords, Bearer/Basic tokens, JWTs, API keys (Google `AIza...`, Stripe, SendGrid, npm, Twilio), AWS access/secret keys, URL credentials, private keys (including single-line JSON-escaped PEM blocks), and sensitive assignments are masked in-memory before writing to `.gograft/cases/` (covering `Input.Files`, `ErrorMessage`, `Effects`, and `[]byte` payloads), `.gograft/reports/` (gitignored by `gograft init`), mismatch artifacts, and terminal mismatch output. Redaction cannot be disabled by third-party language adapters.
 
 ### What are the 10 states in a unit's lifecycle?
 1. **Planned:** Identified in dependency wave order.

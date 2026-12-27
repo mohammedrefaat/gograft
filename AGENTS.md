@@ -15,7 +15,7 @@
 **Module:** `github.com/mohammedrefaat/gograft`
 **License:** Apache-2.0
 **Go:** 1.27.5+ (see `go.mod`)
-**Status:** Active (v0.2.0) — all 33 CLI commands are wired with E2E coverage; 15 MCP tools over stdio (see [STATUS.md](STATUS.md)).
+**Status:** Active (v0.2.2) — all 33 CLI commands are wired with E2E coverage; 15 MCP tools over stdio (see [STATUS.md](STATUS.md)).
 
 ---
 
@@ -105,7 +105,7 @@ If a task hits an unsettled architectural question: **stop**, write a short ADR 
 - `Redactor` and `ShadowPolicy` are **never** exported from `adapterkit`.
 
 ### Rule 9: Evidence Profiles
-Two profiles exist:
+Two profiles exist (both require `schema_version: "v2"` and `profile_version: "1.2.0"` as of `v0.2.2`):
 - **`replay`**: zero mismatches on recorded cases. Used until the full gate is built (M4).
 - **`full`**: all quality gate checks pass. Default from M4 onward. Required for tagged releases.
 

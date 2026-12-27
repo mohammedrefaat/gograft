@@ -60,7 +60,7 @@
 
 1. **تخطيط موجات الاعتماديات:** تحليل مشاريع Go وPython وTypeScript وJavaScript وRuby وترتيبها طوبولوجياً في موجات ترحيل (`analyze`, `status`).
 2. **التسجيل المعزول وتنقيح الأسرار:** التقاط المدخلات والمخرجات والآثار الجانبية مع كشف الحقول المتغيرة وتنقيح الأسرار في الذاكرة قبل الحفظ (`record`).
-3. **إعادة التشغيل الحتمية والتحقق السلوكي:** إعادة تشغيل الحالات بالتوازي مرتبةً حسب `case_id` (`replay`, `diff` — مقارنة `stdout` و`stderr` مطابقاً و`exit_code` افتراضياً لـ CLI، و`http_contract` لـ HTTP)، مع `fuzz --target` (`--promote-findings` معطّل حتى P1.3) وقياس أداء Go فقط (`bench --target`).
+3. **إعادة التشغيل الحتمية والتحقق السلوكي:** إعادة تشغيل الحالات بالتوازي مرتبةً حسب `case_id` (`replay`, `diff` — مقارنة `stdout` و`stderr` مطابقاً و`exit_code` افتراضياً لـ CLI، و`http_contract` لـ HTTP)، واختبار fuzz تفاضلي حقيقي ضد الأصل والهدف (`fuzz --target` مع `--promote-findings` منقّح)، وقياس أداء مقارن للطرفين (`bench --target`)، وتحليل أداء فعلي (`profile` عبر Python `cProfile` وNode `--cpu-prof` وGo `pprof`).
 4. **بوابات الجودة المربوطة بـ Commit:** تشغيل فحوصات `build` و`format` و`vet` و`staticcheck` و`race` و`govulncheck` و`replay` و`error_paths` و`api_compat` (`gate`).
 5. **بوابة Strangler وSidecars للـ Hot-Path وMCP:** توجيه تدريجي مع Shadow Mode ومفتاح إيقاف فوري `KILL_SWITCH=1`، وSidecars بلغة Go عبر stdio JSON-RPC، و15 أداة MCP آمنة (`mcp`، بما فيها `audit_code` للقراءة فقط).
 
@@ -208,7 +208,7 @@ flowchart LR
 - **macOS وWindows (المستوى 2 — Best-Effort):** على macOS وWindows يكون العزل على مستوى العمليات بأفضل جهد ممكن (تقييد متغيرات البيئة، مجلدات مؤقتة، مهلة زمنية، حماية Loopback) — ولا يضمن عزل الشبكة على مستوى النواة. يُنصح بـ Linux أو حاويات CI للعزل الصارم.
 - **تعطيل الشبكة افتراضياً:** الوصول إلى الشبكة معطل افتراضياً أثناء التسجيل وبناء الـ Sidecars (`--allow-network` للتفعيل الصريح).
 - **حدود التنقيح (Redaction):** التنقيح في الذاكرة يزيل الأنماط المعروفة للأسرار قبل الكتابة في `.gograft/cases/` و`.gograft/reports/` (المستثنى من Git عبر `gograft init`) ومخرجات الطرفية، لكنه **لا يضمن منع تسرب كل أنواع البيانات الحساسة** غير القياسية أو المخصصة.
-- **التحقق Fail-Closed (`v0.2.2`):** الأوامر غير المكتملة أو غير القابلة للقياس الفعلي (`profile`، وخطوات `gograft go` / MCP `hotpath` غير المنفذة، و`fuzz --promote-findings`، ومقارنة سرعة الأصل في `bench`) تفشل صراحةً بدلاً من إرجاع نتائج تقديرية، وتتطلب الأدلة `profile_version: "1.2.0"` لكلٍ من `replay` و`full`.
+- **التحقق Fail-Closed (`v0.2.2`):** تفرض أوامر التحقق التنفيذ الفعلي عبر `internal/origrunner/` (ADR-011) وتفشل صراحةً عند غياب المدخلات أو الأهداف أو المشغلات دون إرجاع بيانات تقديرية. يقيس `bench` الطرفين أو Go فقط عند عدم تحديد الأصل؛ وينفذ `fuzz` فحصاً تفاضلياً مع حفظ `--promote-findings` المنقّح؛ ويشغّل `profile` أدوات `cProfile` و`--cpu-prof` و`pprof` الحقيقية؛ ويعيد `lift` التحقق في نسخة معزولة (`F8`)؛ ويفرض `gate`/`verify`/`approve` نظافة الشجرة وبصمة `HEAD` الفعلية (`F9`, `P1.6`)؛ ويبقى `gograft go` / MCP `hotpath` بنمط fail-closed (مع إيقاف `EnableShadow` قبل تفعيل وضع shadow — شغّل `gograft shadow` منفصلاً). تتطلب الأدلة `profile_version: "1.2.0"` لكلٍ من `replay` و`full`، وتم إصلاح جميع نتائج التدقيق الحرجة (`A-01`–`A-10`).
 
 راجع [SECURITY.md](SECURITY.md) لنموذج التهديدات الكامل.
 
@@ -216,7 +216,7 @@ flowchart LR
 
 ## التوثيق
 
-- [المزايا وحالات الاستخدام](docs/features.md) · [خارطة الطريق (v0.1.0+)](docs/roadmap.md)
+- [المزايا وحالات الاستخدام](docs/features.md) · [خارطة الطريق (v0.2.2+)](docs/roadmap.md)
 - [دليل التثبيت والتحقق عبر Cosign](docs/install.md) · [التحزيم والإصدارات](docs/packaging.md)
 - [دليل المستخدم](docs/USER_GUIDE.md) · [Sidecars للـ Hot-Path](docs/hotpath.md) · [ترحيل التطبيقات الكاملة](docs/whole-apps.md)
 - [المعمارية](docs/architecture.md) · [الفخاخ الدلالية](docs/pitfalls.md) · [الأسئلة الشائعة](docs/faq.md) · [الخصوصية](docs/privacy.md)

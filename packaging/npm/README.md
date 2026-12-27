@@ -72,8 +72,8 @@ npx gograft --help
 
 1. **Dependency Wave Planning (`analyze`, `status`):** Analyzes Go, Python, TypeScript, JavaScript, and Ruby codebases into topological migration waves.
 2. **Sandboxed Recording & Secret Redaction (`record`):** Captures real HTTP/CLI inputs, outputs, and side-effects with dual-run volatility detection and fail-closed in-memory secret substitution before anything touches disk.
-3. **Deterministic Replay & Differential Testing (`replay`, `diff`, `fuzz`, `bench`):** Concurrently replays cases sorted deterministically by `case_id`, plus differential fuzzing and latency/allocation benchmarks.
-4. **Commit-Tied Quality Gates (`gate`):** Runs `build`, `format`, `vet`, `staticcheck`, `race`, `govulncheck`, `replay`, `error_paths`, and `api_compat`, emitting `schemas/v2/` evidence tied to the exact Git commit SHA.
+3. **Deterministic Replay & Differential Testing (`replay`, `diff`, `fuzz`, `bench`, `profile`):** Concurrently replays cases sorted deterministically by `case_id`, with case-shape comparison defaults (CLI compares `stdout`, exact `stderr`, and `exit_code`; HTTP uses `http_contract`), differential fuzzing with redacted `--promote-findings`, dual-side measured benchmarks (or Go-only when unconfigured), and real `cProfile` / `--cpu-prof` / `pprof` profiling.
+4. **Commit-Tied Quality Gates (`gate`):** Runs `build`, `format`, `vet`, `staticcheck`, `race`, `govulncheck`, `replay`, `error_paths`, and `api_compat`, emitting `schemas/v2/` evidence (`profile_version: "1.2.0"` required for both `replay` and `full` in `v0.2.2`) tied to the clean Git `HEAD` commit SHA.
 5. **Strangler Front Door, Hot-Path Sidecars & MCP (`bridge`, `shadow`, `cutover`, `mcp`):** Incremental traffic routing with shadow mode and instant `KILL_SWITCH=1`, Go stdio JSON-RPC sidecars for Node.js/TypeScript/Python/Ruby hot paths, and a 15-tool `stdio` MCP server (`gograft setup` / `gograft mcp`) with strictly human-only cutover commands.
 
 ---

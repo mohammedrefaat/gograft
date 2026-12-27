@@ -58,7 +58,7 @@
 
 1. **Dependency Wave Planning:** Analyzes Go, Python, TypeScript, JavaScript, and Ruby codebases into topological migration waves (`analyze`, `status`).
 2. **Sandboxed Recording & Redaction:** Captures real inputs, outputs, and side-effects with dual-run volatility detection and in-memory secret redaction (`record`).
-3. **Deterministic Replay & Verification:** Concurrently replays cases sorted by `case_id` (`replay`, `diff` — CLI defaults compare `stdout`, exact `stderr`, and `exit_code`; HTTP keeps `http_contract`), plus target-side fuzzing (`fuzz --target`, `--promote-findings` disabled until P1.3) and Go-only benchmarks (`bench --target`).
+3. **Deterministic Replay & Verification:** Concurrently replays cases sorted by `case_id` (`replay`, `diff` — CLI defaults compare `stdout`, exact `stderr`, and `exit_code`; HTTP keeps `http_contract`), differential fuzzing against both original & target (`fuzz --target`, with redacted `--promote-findings`), dual-side measured benchmarks (`bench --target`), and real profiling (`profile` via Python `cProfile`, Node `--cpu-prof`, Go `pprof`).
 4. **Commit-Tied Quality Gates:** Runs `build`, `format`, `vet`, `staticcheck`, `race`, `govulncheck`, `replay`, `error_paths`, and `api_compat` (`gate`), writing v2 evidence tied to a commit SHA.
 5. **Strangler Front Door, Hot-Path Sidecars & MCP:** Incremental traffic routing with shadow mode and `KILL_SWITCH=1`, Go stdio JSON-RPC sidecars for Python/Node/Ruby, and 15 scoped MCP tools (`mcp`, including read-only `audit_code`) with human-only cutover controls.
 
@@ -207,7 +207,7 @@ Reproducible local benchmarks from `demo/real-world/` ([full case studies](docs/
 - **macOS & Windows (Tier 2 — Best-Effort):** On macOS and Windows, isolation is best-effort process-level (env allowlisting, temp directories, timeouts, loopback guards)—hardware/kernel network isolation is **not** guaranteed. Use Linux or containerized CI runners for strict isolation.
 - **Network Disabled by Default:** Sandboxed execution and sidecar builds disable networking by default (`--allow-network` to opt in).
 - **Redaction Limits:** Fail-closed in-memory redaction strips known secret formats before disk writes to `.gograft/cases/`, `.gograft/reports/` (gitignored by `gograft init`), mismatch artifacts, and terminal mismatch output, but **does not guarantee zero leakage** of every possible custom or unstructured sensitive value.
-- **Fail-Closed Verification (`v0.2.2`):** Commands that cannot yet execute or measure real behavior (`profile`, unimplemented `gograft go` / MCP `hotpath` steps, `fuzz --promote-findings`, original-vs-Go `bench` speedups) fail closed rather than emitting placeholder data. Evidence requires `profile_version: "1.2.0"` for both `replay` and `full`.
+- **Fail-Closed Verification (`v0.2.2`):** Verification commands enforce real execution via `internal/origrunner/` (ADR-011) and fail closed when inputs, targets, or runners are missing—never emitting placeholder data. `bench` measures original + Go (or Go-only when unconfigured); `fuzz` runs differential fuzzing with redacted `--promote-findings`; `profile` runs real `cProfile` / `--cpu-prof` / `pprof`; `lift` re-verifies in an isolated copy (`F8`); `gate`/`verify`/`approve` enforce clean-tree & real HEAD SHA (`F9`, `P1.6`); `gograft go` / MCP `hotpath` remain fail-closed (with `EnableShadow` stopping before shadow activation — run `gograft shadow` separately). Evidence requires `profile_version: "1.2.0"` for both `replay` and `full`. Critical P1.9 audit findings (`A-01`–`A-10`) are fixed.
 
 See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting.
 
@@ -215,7 +215,7 @@ See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability repor
 
 ## Documentation
 
-- [Features & Use Cases](docs/features.md) · [Milestone Roadmap (v0.1.0+)](docs/roadmap.md)
+- [Features & Use Cases](docs/features.md) · [Milestone Roadmap (v0.2.2+)](docs/roadmap.md)
 - [Installation & Cosign Verification](docs/install.md) · [Packaging & Releases](docs/packaging.md)
 - [User Guide](docs/USER_GUIDE.md) · [Hot-Path Sidecars](docs/hotpath.md) · [Whole-App Migrations](docs/whole-apps.md)
 - [Architecture](docs/architecture.md) · [Semantic Pitfalls](docs/pitfalls.md) · [FAQ](docs/faq.md) · [Privacy](docs/privacy.md)

@@ -23,7 +23,7 @@ inputs:
     required: false
     default: "false"
   version:
-    description: "gograft version to install (e.g. 'v0.1.0', 'latest', or 'local' to build from the local action source)"
+    description: "gograft version to install (e.g. 'v0.2.2', 'latest', or 'local' to build from the local action source)"
     required: false
     default: "local"
 
