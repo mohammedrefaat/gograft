@@ -110,19 +110,8 @@ func (d *SubprocessDriver) ExecuteCase(ctx context.Context, testCase *adapterkit
 
 	args = append(args, testCase.Input.Argv...)
 
-	// If no script or argv is specified, run an inline Node evaluation of the input payload
 	if len(args) == 0 {
-		inputData, _ := json.Marshal(testCase.Input)
-		evalScript := fmt.Sprintf(`
-const input = %s;
-const output = {
-  status: "ok",
-  path: input.path || "/",
-  method: input.method || "GET"
-};
-process.stdout.write(JSON.stringify(output));
-`, string(inputData))
-		args = []string{"-e", evalScript}
+		return nil, fmt.Errorf("typescript subprocess replay driver (%s): unconfigured (requires scriptPath, argv, or custom handler) for case %s", d.DriverName(), testCase.CaseID)
 	}
 
 	cmd := exec.CommandContext(timeoutCtx, d.nodePath, args...)
@@ -274,26 +263,7 @@ func (d *HTTPDriver) ExecuteCase(ctx context.Context, testCase *adapterkit.Case)
 	}
 
 	if d.baseURL == "" {
-		// Mock/in-memory response for unconfigured test cases
-		bodyMap := map[string]any{
-			"status": "ok",
-			"path":   testCase.Input.Path,
-		}
-		if bodyMap["path"] == "" {
-			bodyMap["path"] = "/"
-		}
-		if testCase.Input.Method != "" {
-			bodyMap["method"] = testCase.Input.Method
-		} else {
-			bodyMap["method"] = "GET"
-		}
-		marshaled, _ := json.Marshal(bodyMap)
-		return &adapterkit.CaseOutput{
-			StatusCode: 200,
-			ExitCode:   0,
-			Stdout:     string(marshaled),
-			Body:       bodyMap,
-		}, nil
+		return nil, fmt.Errorf("typescript http replay driver (%s): unconfigured (requires baseURL or custom handler) for case %s", d.DriverName(), testCase.CaseID)
 	}
 
 	method := strings.ToUpper(testCase.Input.Method)
