@@ -299,6 +299,55 @@ func main() {
 	}
 }
 
+func TestDefaultHotpathPort_ReplayAndDiff_AllowNetworkForwarded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	netCLI := buildTestCLIBinary(t, fmt.Sprintf(`package main
+import (
+	"fmt"
+	"net/http"
+	"os"
+)
+func main() {
+	if os.Getenv("HTTP_PROXY") == "http://127.0.0.1:0" {
+		fmt.Fprintln(os.Stderr, "network blocked by proxy sink")
+		os.Exit(1)
+	}
+	resp, err := http.Get(%q)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	resp.Body.Close()
+	fmt.Println("ok")
+}
+`, srv.URL))
+
+	dir := t.TempDir()
+	writeCaseFile(t, dir, "pkg/netcli", `{"case_id":"c1","unit_id":"pkg/netcli","input":{"argv":[]},"expected_output":{"exit_code":0,"stdout":"ok\n"}}`+"\n")
+
+	port := hotpath.NewDefaultHotpathPort()
+
+	// Default (AllowNetwork=false) must keep network disabled for CLI target.
+	pass, _, err := port.ReplayAndDiff(context.Background(), dir, "pkg/netcli", hotpath.VerifyOptions{
+		Target: netCLI,
+	})
+	require.Error(t, err)
+	assert.False(t, pass)
+
+	// Explicit AllowNetwork=true must reach the CLI adapter and allow execution.
+	pass, summary, err := port.ReplayAndDiff(context.Background(), dir, "pkg/netcli", hotpath.VerifyOptions{
+		Target:       netCLI,
+		AllowNetwork: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, pass)
+	assert.Contains(t, summary, "PASS:")
+}
+
 func TestDefaultHotpathPort_FuzzAndBench_RealUseCase(t *testing.T) {
 	origSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

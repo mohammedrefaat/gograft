@@ -221,10 +221,11 @@ func (p *DefaultHotpathPort) ReplayAndDiff(ctx context.Context, dir, unitID stri
 	}
 
 	out, err := diff.New(nil).Run(ctx, diff.Input{
-		UnitID: unitID,
-		Target: opts.Target,
-		Mode:   opts.Mode,
-		Dir:    dir,
+		UnitID:       unitID,
+		Target:       opts.Target,
+		Mode:         opts.Mode,
+		Dir:          dir,
+		AllowNetwork: opts.AllowNetwork,
 	})
 	if err != nil {
 		msg := redactText(err.Error())

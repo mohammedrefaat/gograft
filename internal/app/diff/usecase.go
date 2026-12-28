@@ -80,7 +80,7 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 
 	rules, _ := uc.port.LoadRules(ctx, absDir)
 
-	report, err := uc.port.ReplayCases(ctx, in.UnitID, cases, in.Target, in.Mode, jobs, rules)
+	report, err := uc.port.ReplayCases(ctx, in.UnitID, cases, in.Target, in.Mode, jobs, rules, in.AllowNetwork)
 	if err != nil {
 		return nil, fmt.Errorf("replay execution failed: %w", err)
 	}

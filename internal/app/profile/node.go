@@ -49,28 +49,26 @@ func (p *DefaultProfilePort) profileNode(ctx context.Context, language string, o
 		return nil, fmt.Errorf("%s profiling requires an entry script argument", language)
 	}
 
-	tmpDir, err := os.MkdirTemp("", "gograft-cpuprof-*")
+	profName, err := generateProfileFilename(".cpuprofile")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create temp directory for node cpuprofile: %w", err)
+		return nil, err
 	}
-	defer os.RemoveAll(tmpDir)
-
-	const profName = "profile.cpuprofile"
 	nodeArgs := append([]string{
 		"--cpu-prof",
-		"--cpu-prof-dir=" + tmpDir,
+		"--cpu-prof-dir=.",
 		"--cpu-prof-name=" + profName,
 	}, targetArgs...)
 
-	execRes, err := runSubprocess(ctx, opts.workDir, opts.timeout, nodeBin, nodeArgs, nil, opts.allowNetwork)
+	execRes, err := runSandboxed(ctx, p.sb, opts, nodeBin, nodeArgs, nil, nodeToolchainEnv)
 	if err != nil {
 		return nil, fmt.Errorf("node cpuprofile execution failed: %w", err)
 	}
+	defer execRes.cleanup()
 
-	profPath := filepath.Join(tmpDir, profName)
+	profPath := filepath.Join(execRes.workingCopyDir, profName)
 	data, err := os.ReadFile(profPath)
 	if err != nil {
-		return nil, fmt.Errorf("node cpuprofile produced no output at %q: %w", profPath, err)
+		return nil, fmt.Errorf("node cpuprofile produced no output at %q: %w", profName, err)
 	}
 
 	var prof v8CPUProfile
@@ -78,7 +76,7 @@ func (p *DefaultProfilePort) profileNode(ctx context.Context, language string, o
 		return nil, fmt.Errorf("failed to parse V8 cpuprofile JSON: %w", err)
 	}
 
-	candidates, totalDurationMS, err := buildNodeCandidates(prof, opts.workspaceDir, opts.workDir)
+	candidates, totalDurationMS, err := buildNodeCandidatesWithRoots(prof, execRes.workingCopyDir, opts.workspaceDir, opts.workDir)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +115,10 @@ func resolveNodeBinaryAndArgs(tokens []string) (string, []string, error) {
 }
 
 func buildNodeCandidates(prof v8CPUProfile, workspaceDir, workDir string) ([]Candidate, float64, error) {
+	return buildNodeCandidatesWithRoots(prof, workspaceDir, workspaceDir, workDir)
+}
+
+func buildNodeCandidatesWithRoots(prof v8CPUProfile, workingCopyDir, workspaceDir, workDir string) ([]Candidate, float64, error) {
 	if len(prof.Nodes) == 0 {
 		return nil, 0, fmt.Errorf("v8 cpuprofile produced no measured samples (0 functions)")
 	}
@@ -209,10 +211,7 @@ func buildNodeCandidates(prof v8CPUProfile, workspaceDir, workDir string) ([]Can
 		}
 
 		filePath := normalizeV8URL(n.CallFrame.URL)
-		rel, inProj := isWithinDir(workspaceDir, filePath)
-		if !inProj && workDir != workspaceDir {
-			rel, inProj = isWithinDir(workDir, filePath)
-		}
+		rel, inProj := workspaceRelativeFromCopy(workingCopyDir, workspaceDir, workDir, filePath)
 		displayFile := filepath.ToSlash(filePath)
 		if inProj {
 			displayFile = rel

@@ -376,8 +376,7 @@ func (p *DefaultBenchPort) resolveOptionalOriginalSpec(req BenchExecutionRequest
 	hasOverride := overrides.Cmd != "" ||
 		overrides.URL != "" ||
 		overrides.Cwd != "" ||
-		len(overrides.EnvAllowlist) > 0 ||
-		overrides.AllowNetwork
+		len(overrides.EnvAllowlist) > 0
 
 	var unit *adapterkit.Unit
 	if req.Dir != "" && req.UnitID != "" {
@@ -401,7 +400,9 @@ func (p *DefaultBenchPort) resolveOptionalOriginalSpec(req BenchExecutionRequest
 	}
 
 	if unit != nil && unit.Original != nil {
-		spec, err := origrunner.ResolveOriginalSpec(unit, origrunner.OverrideOptions{})
+		spec, err := origrunner.ResolveOriginalSpec(unit, origrunner.OverrideOptions{
+			AllowNetwork: overrides.AllowNetwork,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve recorded original spec for unit %q: %w", req.UnitID, err)
 		}

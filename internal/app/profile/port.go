@@ -13,6 +13,7 @@ import (
 
 	"github.com/mohammedrefaat/gograft/internal/origrunner"
 	"github.com/mohammedrefaat/gograft/internal/redactor"
+	"github.com/mohammedrefaat/gograft/internal/sandbox"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
@@ -41,12 +42,34 @@ type ProfileUnitWithOptionsPort interface {
 	ProfileUnitWithOptions(ctx context.Context, opts RunOptions) (*ProfileExecutionResult, error)
 }
 
+// DefaultPortOption configures a DefaultProfilePort.
+type DefaultPortOption func(*DefaultProfilePort)
+
+// WithSandbox overrides the sandbox.Runner used to execute profiled workloads.
+func WithSandbox(r sandbox.Runner) DefaultPortOption {
+	return func(p *DefaultProfilePort) {
+		if r != nil {
+			p.sb = r
+		}
+	}
+}
+
 // DefaultProfilePort implements ProfilePort and ProfileUnitWithOptionsPort.
-type DefaultProfilePort struct{}
+type DefaultProfilePort struct {
+	sb sandbox.Runner
+}
 
 // NewDefaultProfilePort creates a new DefaultProfilePort.
-func NewDefaultProfilePort() *DefaultProfilePort {
-	return &DefaultProfilePort{}
+func NewDefaultProfilePort(opts ...DefaultPortOption) *DefaultProfilePort {
+	p := &DefaultProfilePort{
+		sb: sandbox.New(),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
 // DetectLanguage identifies the source programming language for the target unit.

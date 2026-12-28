@@ -680,13 +680,13 @@ func TestBench_DefaultPortFailClosed(t *testing.T) {
 		{
 			name: "override_without_unit_original",
 			req: bench.BenchExecutionRequest{
-				UnitID:       "unit-test",
-				Iterations:   2,
-				Warmup:       0,
-				Target:       liveSrv.URL,
-				AllowNetwork: true,
-				Dir:          tempDir,
-				Cases:        []*adapterkit.Case{{CaseID: "c1", UnitID: "unit-test", Input: adapterkit.CaseInput{Method: "GET", Path: "/"}}},
+				UnitID:      "unit-test",
+				Iterations:  2,
+				Warmup:      0,
+				Target:      liveSrv.URL,
+				OriginalCwd: "sub",
+				Dir:         tempDir,
+				Cases:       []*adapterkit.Case{{CaseID: "c1", UnitID: "unit-test", Input: adapterkit.CaseInput{Method: "GET", Path: "/"}}},
 			},
 			wantErr: "has no recorded original command or URL",
 		},
@@ -717,6 +717,41 @@ func TestBench_DefaultPortFailClosed(t *testing.T) {
 			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+func TestBench_DefaultPortAllowNetworkWithoutUnitOriginal(t *testing.T) {
+	dir := t.TempDir()
+	unitID := "pkg/go_only"
+	caseFile := filepath.Join(dir, ".gograft", "cases", filepath.FromSlash(unitID)+".jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(caseFile), 0755))
+	writeJSONLCases(t, caseFile, []*adapterkit.Case{
+		{CaseID: "c-01", UnitID: unitID, Kind: adapterkit.KindHappy, Input: adapterkit.CaseInput{Method: "GET", Path: "/ping"}},
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	// Go-only HTTP benchmark with AllowNetwork=true and no recorded original must succeed.
+	out, err := bench.New(bench.NewDefaultBenchPort()).Run(context.Background(), bench.Input{
+		UnitID:       unitID,
+		Target:       srv.URL,
+		AllowNetwork: true,
+		Iterations:   2,
+		Warmup:       1,
+		Dir:          dir,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, out)
+	assert.Nil(t, out.Original)
+	assert.Nil(t, out.SpeedupRatio)
+	assert.Contains(t, out.Summary, "Go benchmark completed")
+
+	data, err := json.Marshal(out)
+	require.NoError(t, err)
+	require.NoError(t, schemas.ValidateV2("bench.report.schema.json", data))
 }
 
 func TestBench_DefaultPortSaveReportRedactsSecrets(t *testing.T) {

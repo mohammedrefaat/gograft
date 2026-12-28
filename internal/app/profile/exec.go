@@ -1,13 +1,15 @@
 package profile
 
 import (
-	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -18,6 +20,8 @@ import (
 
 const maxCapturedErrBytes = 2048
 
+const profileOutputPrefix = ".gograft-profile-"
+
 type profilerExecOptions struct {
 	workDir      string
 	workspaceDir string
@@ -27,98 +31,242 @@ type profilerExecOptions struct {
 	envAllowlist []string
 }
 
-type execOutput struct {
-	stdout     string
-	stderr     string
-	durationMS float64
+type sandboxExecOutput struct {
+	stdout         string
+	stderr         string
+	durationMS     float64
+	workingCopyDir string
+	cleanup        func() error
 }
 
-func runSubprocess(ctx context.Context, workDir string, timeout time.Duration, binary string, args []string, extraEnv map[string]string, allowNetwork bool) (*execOutput, error) {
-	execCtx := ctx
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		execCtx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
+var (
+	goToolchainEnv = []string{
+		"GOROOT", "GOPATH", "GOMODCACHE", "GOCACHE", "GOENV",
+		"CGO_ENABLED", "CC", "CXX", "XDG_CACHE_HOME",
+	}
+	pythonToolchainEnv = []string{
+		"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX",
+	}
+	nodeToolchainEnv = []string{
+		"NODE_PATH",
+	}
+)
+
+func baseToolchainEnv() []string {
+	vars := []string{"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL"}
+	if runtime.GOOS == "windows" {
+		vars = append(vars,
+			"SystemRoot", "WINDIR", "COMSPEC", "PATHEXT",
+			"USERPROFILE", "LOCALAPPDATA", "APPDATA",
+			"ProgramFiles", "ProgramFiles(x86)", "ProgramData",
+		)
+	}
+	return vars
+}
+
+func mergeEnvAllowlist(groups ...[]string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, group := range groups {
+		for _, k := range group {
+			k = strings.TrimSpace(k)
+			if k == "" {
+				continue
+			}
+			key := k
+			if runtime.GOOS == "windows" {
+				key = strings.ToUpper(k)
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func runSandboxed(ctx context.Context, sb sandbox.Runner, opts profilerExecOptions, binary string, args []string, extraEnv map[string]string, langEnv []string) (*sandboxExecOutput, error) {
+	if sb == nil {
+		sb = sandbox.New()
 	}
 
-	cmd := exec.CommandContext(execCtx, binary, args...)
-	cmd.Dir = workDir
-	cmd.Env = buildProfilerEnv(extraEnv, allowNetwork)
+	customEnv := make(map[string]string, len(extraEnv)+1)
+	for k, v := range extraEnv {
+		customEnv[k] = v
+	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	// Bubblewrap mounts $HOME read-only and a writable tmpfs at /tmp.
+	// Ensure Go has a writable build cache path on Linux when invoked by absolute path.
+	if runtime.GOOS == "linux" && baseBinaryStem(binary) == "go" {
+		if _, has := customEnv["GOCACHE"]; !has {
+			customEnv["GOCACHE"] = filepath.Join("/tmp", fmt.Sprintf("gograft-gocache-%d", os.Getuid()))
+		}
+	}
 
-	start := time.Now()
-	err := cmd.Run()
-	elapsedMS := float64(time.Since(start)) / float64(time.Millisecond)
+	cfg := sandbox.Config{
+		Command:           binary,
+		Args:              args,
+		WorkingDir:        opts.workDir,
+		AllowNetwork:      opts.allowNetwork,
+		EnvAllowlist:      mergeEnvAllowlist(baseToolchainEnv(), langEnv, opts.envAllowlist),
+		CustomEnv:         customEnv,
+		TempWorkingCopy:   true,
+		RetainWorkingCopy: true,
+		Timeout:           opts.timeout,
+	}
+
+	res, err := sb.Run(ctx, cfg)
+	cleanup := func() error { return nil }
+	if res != nil && res.Cleanup != nil {
+		cleanup = res.Cleanup
+	}
 
 	if err != nil {
-		if errors.Is(execCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-			return nil, fmt.Errorf("command %q timed out after %s", binary, timeout)
-		}
-		errTail := truncateSnippet(strings.TrimSpace(stderr.String()), maxCapturedErrBytes)
-		if errTail == "" {
-			errTail = truncateSnippet(strings.TrimSpace(stdout.String()), maxCapturedErrBytes)
-		}
-		if errTail != "" {
-			return nil, fmt.Errorf("command %q failed: %w: %s", binary, err, errTail)
+		_ = cleanup()
+		if errors.Is(err, sandbox.ErrTimeout) || (res != nil && res.TimedOut) {
+			return nil, fmt.Errorf("command %q timed out after %s", binary, opts.timeout)
 		}
 		return nil, fmt.Errorf("command %q failed: %w", binary, err)
 	}
+	if res == nil {
+		return nil, fmt.Errorf("command %q failed: sandbox returned nil result", binary)
+	}
+	if res.TimedOut {
+		_ = cleanup()
+		return nil, fmt.Errorf("command %q timed out after %s", binary, opts.timeout)
+	}
 
-	return &execOutput{
-		stdout:     stdout.String(),
-		stderr:     stderr.String(),
-		durationMS: elapsedMS,
+	cleanedStderr := stripBestEffortBanner(res.Stderr)
+	if res.ExitCode != 0 {
+		_ = cleanup()
+		errTail := truncateSnippet(strings.TrimSpace(cleanedStderr), maxCapturedErrBytes)
+		if errTail == "" {
+			errTail = truncateSnippet(strings.TrimSpace(res.Stdout), maxCapturedErrBytes)
+		}
+		if errTail != "" {
+			return nil, fmt.Errorf("command %q exited with code %d: %s", binary, res.ExitCode, errTail)
+		}
+		return nil, fmt.Errorf("command %q exited with code %d", binary, res.ExitCode)
+	}
+
+	return &sandboxExecOutput{
+		stdout:         res.Stdout,
+		stderr:         cleanedStderr,
+		durationMS:     float64(res.Duration) / float64(time.Millisecond),
+		workingCopyDir: res.WorkingCopyDir,
+		cleanup:        cleanup,
 	}, nil
 }
 
-// buildProfilerEnv preserves toolchain environment variables required by python/node/go
-// while applying best-effort proxy blocking when allowNetwork is false.
-func buildProfilerEnv(extraEnv map[string]string, allowNetwork bool) []string {
-	proxyKeys := map[string]bool{
-		"HTTP_PROXY":  true,
-		"HTTPS_PROXY": true,
-		"ALL_PROXY":   true,
-		"NO_PROXY":    true,
+func runToolOnProfileFile(ctx context.Context, sb sandbox.Runner, profPath string, timeout time.Duration, binary string, buildArgs func(stagedName string) []string, langEnv []string) (*sandboxExecOutput, error) {
+	stageDir, err := os.MkdirTemp("", "gograft-profile-parse-*")
+	if err != nil {
+		return nil, fmt.Errorf("failed to create temp directory for profile parsing: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+
+	stagedName := "input" + filepath.Ext(profPath)
+	stagedPath := filepath.Join(stageDir, stagedName)
+	if err := copyFileTo(profPath, stagedPath); err != nil {
+		return nil, fmt.Errorf("failed to stage profile file %q: %w", profPath, err)
 	}
 
-	var env []string
-	for _, entry := range os.Environ() {
-		parts := strings.SplitN(entry, "=", 2)
-		if len(parts) != 2 {
-			continue
+	res, err := runSandboxed(ctx, sb, profilerExecOptions{
+		workDir:      stageDir,
+		workspaceDir: stageDir,
+		timeout:      timeout,
+		allowNetwork: false,
+	}, binary, buildArgs(stagedName), nil, langEnv)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func copyFileTo(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func generateProfileFilename(ext string) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("failed to generate profile filename: %w", err)
+	}
+	return profileOutputPrefix + hex.EncodeToString(b[:]) + ext, nil
+}
+
+func locateProfileFile(workingCopyDir, relPath string, allowWalk bool) (string, error) {
+	candidate := filepath.Join(workingCopyDir, filepath.FromSlash(relPath))
+	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		return candidate, nil
+	}
+	if !allowWalk {
+		return "", os.ErrNotExist
+	}
+
+	targetBase := filepath.Base(relPath)
+	var found string
+	_ = filepath.WalkDir(workingCopyDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
 		}
-		upper := strings.ToUpper(parts[0])
-		if !allowNetwork && proxyKeys[upper] {
-			continue
+		if d.Name() == targetBase {
+			found = path
+			return filepath.SkipAll
 		}
-		if _, overridden := extraEnv[parts[0]]; overridden {
-			continue
+		return nil
+	})
+	if found != "" {
+		return found, nil
+	}
+	return "", os.ErrNotExist
+}
+
+func workspaceRelativeFromCopy(workingCopyDir, workspaceDir, workDir, targetFile string) (string, bool) {
+	if rel, ok := isWithinDir(workingCopyDir, targetFile); ok {
+		if workspaceDir != "" && workDir != "" && workDir != workspaceDir {
+			if subRel, okSub := isWithinDir(workspaceDir, workDir); okSub && subRel != "." && subRel != "" {
+				return filepath.ToSlash(filepath.Join(subRel, filepath.FromSlash(rel))), true
+			}
 		}
-		env = append(env, entry)
+		return rel, true
 	}
-
-	if !allowNetwork {
-		sink := sandbox.DefaultInvalidProxySink
-		env = append(env,
-			"HTTP_PROXY="+sink,
-			"http_proxy="+sink,
-			"HTTPS_PROXY="+sink,
-			"https_proxy="+sink,
-			"ALL_PROXY="+sink,
-			"all_proxy="+sink,
-			"NO_PROXY=",
-			"no_proxy=",
-		)
+	if rel, ok := isWithinDir(workspaceDir, targetFile); ok {
+		return rel, true
 	}
-
-	for k, v := range extraEnv {
-		env = append(env, k+"="+v)
+	if workDir != workspaceDir {
+		return isWithinDir(workDir, targetFile)
 	}
+	return "", false
+}
 
-	return env
+func stripBestEffortBanner(stderr string) string {
+	if strings.HasPrefix(stderr, sandbox.BestEffortWarning+"\r\n") {
+		return strings.TrimPrefix(stderr, sandbox.BestEffortWarning+"\r\n")
+	}
+	if strings.HasPrefix(stderr, sandbox.BestEffortWarning+"\n") {
+		return strings.TrimPrefix(stderr, sandbox.BestEffortWarning+"\n")
+	}
+	if stderr == sandbox.BestEffortWarning {
+		return ""
+	}
+	return stderr
 }
 
 func truncateSnippet(s string, maxBytes int) string {

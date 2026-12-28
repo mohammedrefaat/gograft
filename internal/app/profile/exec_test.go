@@ -1,13 +1,29 @@
 package profile
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/sandbox"
+	"github.com/mohammedrefaat/gograft/internal/state"
+	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type recordingSandboxRunner struct {
+	configs []sandbox.Config
+}
+
+func (r *recordingSandboxRunner) Run(_ context.Context, cfg sandbox.Config) (*sandbox.Result, error) {
+	r.configs = append(r.configs, cfg)
+	// Return a non-zero exit so profile stops cleanly right after inspecting cfg.
+	return &sandbox.Result{ExitCode: 42, Stderr: "stopped by test"}, nil
+}
 
 func TestIsWithinDir(t *testing.T) {
 	root := t.TempDir()
@@ -98,4 +114,112 @@ func TestIsWithinDir(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, "sub/hot.go", rel)
 	})
+}
+
+func TestProfile_RunsThroughCoreSandboxConfig(t *testing.T) {
+	t.Setenv("GOGRAFT_TEST_SECRET_ENV", "super-secret-value")
+
+	dir := t.TempDir()
+	store := state.NewStore(dir)
+	require.NoError(t, store.SaveUnit(&adapterkit.Unit{
+		ID:          "go/sbtest",
+		PackagePath: "calc.go",
+		State:       adapterkit.StateRecorded,
+		Original: &adapterkit.OriginalSpec{
+			Transport:    adapterkit.OriginalTransportCLI,
+			Cmd:          []string{"go", "test", "."},
+			EnvAllowlist: []string{"CUSTOM_ALLOWED_VAR"},
+			AllowNetwork: false,
+		},
+	}))
+
+	rec := &recordingSandboxRunner{}
+	port := NewDefaultProfilePort(WithSandbox(rec))
+
+	_, err := port.ProfileUnitWithOptions(context.Background(), RunOptions{
+		Dir:      dir,
+		UnitID:   "go/sbtest",
+		Language: "go",
+		Top:      5,
+		Timeout:  10 * time.Second,
+	})
+	require.Error(t, err)
+	require.Len(t, rec.configs, 1)
+
+	cfg := rec.configs[0]
+	assert.True(t, cfg.TempWorkingCopy, "profile must isolate execution in TempWorkingCopy")
+	assert.True(t, cfg.RetainWorkingCopy, "profile must retain TempWorkingCopy to read output")
+	assert.False(t, cfg.AllowNetwork, "AllowNetwork must default to false")
+	assert.Equal(t, dir, cfg.WorkingDir)
+	assert.Contains(t, cfg.EnvAllowlist, "CUSTOM_ALLOWED_VAR")
+	assert.NotContains(t, cfg.EnvAllowlist, "GOGRAFT_TEST_SECRET_ENV")
+	assert.Equal(t, 10*time.Second, cfg.Timeout)
+}
+
+func TestProfile_SandboxIsolatesEnvAndWorkspace(t *testing.T) {
+	pyBin, err := findPythonBinary()
+	if err != nil {
+		t.Skipf("python runtime not installed on PATH: %v", err)
+	}
+
+	const secretEnv = "GOGRAFT_PROFILE_LEAK_CHECK"
+	t.Setenv(secretEnv, "do-not-leak")
+
+	dir := t.TempDir()
+	script := `import os
+
+def work():
+    s = 0
+    for i in range(50000):
+        s += i
+    return s
+
+if os.environ.get("` + secretEnv + `"):
+    raise RuntimeError("secret env leaked into profiled workload")
+
+with open("mutated.txt", "w") as f:
+    f.write("should not touch live workspace")
+
+print(work())
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "iso.py"), []byte(script), 0o644))
+
+	port := NewDefaultProfilePort()
+	res, err := port.ProfileUnitWithOptions(context.Background(), RunOptions{
+		Dir:      dir,
+		UnitID:   "py/iso",
+		Language: "python",
+		Cmd:      filepath.ToSlash(pyBin) + " iso.py",
+		Top:      5,
+		Timeout:  30 * time.Second,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Candidates)
+
+	// Live workspace must remain untouched.
+	_, statErr := os.Stat(filepath.Join(dir, "mutated.txt"))
+	assert.True(t, os.IsNotExist(statErr), "profiled workload must not modify live workspace")
+}
+
+func TestPrepareGoProfileCommand_RejectsOutsideCPUProfile(t *testing.T) {
+	workDir := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideProf := filepath.Join(outsideDir, "escape.pprof")
+
+	_, _, _, _, err := prepareGoProfileCommand([]string{"go", "test", "-cpuprofile=" + outsideProf, "."}, workDir, ".gograft-profile-default.pprof")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must be within working directory")
+
+	// Relative path inside workDir succeeds.
+	_, args, rel, usedDefault, err := prepareGoProfileCommand([]string{"go", "test", "-cpuprofile=out.pprof", "."}, workDir, ".gograft-profile-default.pprof")
+	require.NoError(t, err)
+	assert.Equal(t, "out.pprof", rel)
+	assert.False(t, usedDefault)
+	assert.Contains(t, args, "-cpuprofile=out.pprof")
+
+	// On Windows, verify volume mismatch is also rejected.
+	if runtime.GOOS == "windows" {
+		_, _, _, _, err = prepareGoProfileCommand([]string{"go", "test", "-cpuprofile", outsideProf, "."}, workDir, ".gograft-profile-default.pprof")
+		require.Error(t, err)
+	}
 }

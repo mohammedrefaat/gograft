@@ -30,33 +30,36 @@ func (p *DefaultProfilePort) profileGo(ctx context.Context, opts profilerExecOpt
 		return nil, fmt.Errorf("go runtime not found: install Go and ensure 'go' is on PATH")
 	}
 
-	tmpDir, err := os.MkdirTemp("", "gograft-pprof-*")
+	defaultProfName, err := generateProfileFilename(".pprof")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create temp directory for go pprof: %w", err)
+		return nil, err
 	}
-	defer os.RemoveAll(tmpDir)
 
-	defaultProfPath := filepath.Join(tmpDir, "cpu.pprof")
-	bin, args, profPath, err := prepareGoProfileCommand(opts.cmdTokens, defaultProfPath)
+	bin, args, profRelPath, usedDefault, err := prepareGoProfileCommand(opts.cmdTokens, opts.workDir, defaultProfName)
 	if err != nil {
 		return nil, err
 	}
 
 	extraEnv := map[string]string{
-		"GOGRAFT_CPUPROFILE": profPath,
+		"GOGRAFT_CPUPROFILE": profRelPath,
 	}
 
-	execRes, err := runSubprocess(ctx, opts.workDir, opts.timeout, bin, args, extraEnv, opts.allowNetwork)
+	execRes, err := runSandboxed(ctx, p.sb, opts, bin, args, extraEnv, goToolchainEnv)
 	if err != nil {
 		return nil, fmt.Errorf("go profile execution failed: %w", err)
 	}
+	defer execRes.cleanup()
 
+	profPath, err := locateProfileFile(execRes.workingCopyDir, profRelPath, usedDefault)
+	if err != nil {
+		return nil, fmt.Errorf("go command exited without producing a CPU profile at %q; use 'go test ...', include '-cpuprofile=<path>' or '{cpuprofile}', honor GOGRAFT_CPUPROFILE, or pass --profile-file", profRelPath)
+	}
 	info, err := os.Stat(profPath)
 	if err != nil || info.Size() == 0 {
-		return nil, fmt.Errorf("go command exited without producing a CPU profile at %q; use 'go test ...', include '-cpuprofile=<path>' or '{cpuprofile}', honor GOGRAFT_CPUPROFILE, or pass --profile-file", profPath)
+		return nil, fmt.Errorf("go command exited without producing a CPU profile at %q; use 'go test ...', include '-cpuprofile=<path>' or '{cpuprofile}', honor GOGRAFT_CPUPROFILE, or pass --profile-file", profRelPath)
 	}
 
-	res, err := p.profileGoFile(ctx, opts.workspaceDir, profPath, opts.timeout)
+	res, err := p.profileGoFileWithRoots(ctx, execRes.workingCopyDir, opts.workspaceDir, opts.workDir, profPath, opts.timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +70,10 @@ func (p *DefaultProfilePort) profileGo(ctx context.Context, opts profilerExecOpt
 }
 
 func (p *DefaultProfilePort) profileGoFile(ctx context.Context, workspaceDir, profPath string, timeout time.Duration) (*ProfileExecutionResult, error) {
+	return p.profileGoFileWithRoots(ctx, workspaceDir, workspaceDir, workspaceDir, profPath, timeout)
+}
+
+func (p *DefaultProfilePort) profileGoFileWithRoots(ctx context.Context, workingCopyDir, workspaceDir, workDir, profPath string, timeout time.Duration) (*ProfileExecutionResult, error) {
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		return nil, fmt.Errorf("go runtime not found: install Go and ensure 'go' is on PATH")
@@ -80,12 +87,15 @@ func (p *DefaultProfilePort) profileGoFile(ctx context.Context, workspaceDir, pr
 		return nil, fmt.Errorf("go profile file %q is empty", profPath)
 	}
 
-	rawRes, err := runSubprocess(ctx, workspaceDir, timeout, goBin, []string{"tool", "pprof", "-raw", profPath}, nil, true)
+	rawRes, err := runToolOnProfileFile(ctx, p.sb, profPath, timeout, goBin, func(stagedName string) []string {
+		return []string{"tool", "pprof", "-raw", stagedName}
+	}, goToolchainEnv)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse go pprof file %q: %w", profPath, err)
 	}
+	defer rawRes.cleanup()
 
-	candidates, durationMS, err := parsePprofRaw(rawRes.stdout, workspaceDir)
+	candidates, durationMS, err := parsePprofRawWithRoots(rawRes.stdout, workingCopyDir, workspaceDir, workDir)
 	if err != nil {
 		return nil, err
 	}
@@ -98,14 +108,15 @@ func (p *DefaultProfilePort) profileGoFile(ctx context.Context, workspaceDir, pr
 	}, nil
 }
 
-func prepareGoProfileCommand(tokens []string, defaultProfPath string) (string, []string, string, error) {
+func prepareGoProfileCommand(tokens []string, workDir, defaultProfName string) (string, []string, string, bool, error) {
 	// Replace explicit {cpuprofile} placeholder anywhere in tokens.
-	profPath := defaultProfPath
+	profRelPath := defaultProfName
 	replaced := false
+	usedDefault := true
 	resolved := make([]string, len(tokens))
 	for i, tok := range tokens {
 		if strings.Contains(tok, "{cpuprofile}") {
-			resolved[i] = strings.ReplaceAll(tok, "{cpuprofile}", defaultProfPath)
+			resolved[i] = strings.ReplaceAll(tok, "{cpuprofile}", defaultProfName)
 			replaced = true
 		} else {
 			resolved[i] = tok
@@ -115,14 +126,30 @@ func prepareGoProfileCommand(tokens []string, defaultProfPath string) (string, [
 	// Detect explicit -cpuprofile=<path> or -cpuprofile <path>.
 	if !replaced {
 		for i, tok := range resolved {
+			var explicit string
+			var hasExplicit bool
 			if strings.HasPrefix(tok, "-cpuprofile=") {
-				profPath = strings.TrimPrefix(tok, "-cpuprofile=")
-				replaced = true
-				break
+				explicit = strings.TrimPrefix(tok, "-cpuprofile=")
+				hasExplicit = true
+			} else if tok == "-cpuprofile" && i+1 < len(resolved) {
+				explicit = resolved[i+1]
+				hasExplicit = true
 			}
-			if tok == "-cpuprofile" && i+1 < len(resolved) {
-				profPath = resolved[i+1]
+			if hasExplicit {
+				rel, ok := isWithinDir(workDir, explicit)
+				if !ok || rel == "" {
+					return "", nil, "", false, fmt.Errorf("profile output path %q must be within working directory %q", explicit, workDir)
+				}
+				profRelPath = rel
+				if filepath.IsAbs(explicit) {
+					if strings.HasPrefix(tok, "-cpuprofile=") {
+						resolved[i] = "-cpuprofile=" + rel
+					} else {
+						resolved[i+1] = rel
+					}
+				}
 				replaced = true
+				usedDefault = false
 				break
 			}
 		}
@@ -134,33 +161,33 @@ func prepareGoProfileCommand(tokens []string, defaultProfPath string) (string, [
 		if err != nil {
 			goBin, err = exec.LookPath("go")
 			if err != nil {
-				return "", nil, "", fmt.Errorf("go runtime not found: install Go and ensure 'go' is on PATH")
+				return "", nil, "", false, fmt.Errorf("go runtime not found: install Go and ensure 'go' is on PATH")
 			}
 		}
 		args := resolved[1:]
 		if !replaced && len(args) > 0 && args[0] == "test" {
-			args = append([]string{"test", "-cpuprofile=" + defaultProfPath}, args[1:]...)
+			args = append([]string{"test", "-cpuprofile=" + defaultProfName}, args[1:]...)
 		}
-		return goBin, args, profPath, nil
+		return goBin, args, profRelPath, usedDefault, nil
 	}
 
 	if resolved[0] == "test" {
 		goBin, err := exec.LookPath("go")
 		if err != nil {
-			return "", nil, "", fmt.Errorf("go runtime not found: install Go and ensure 'go' is on PATH")
+			return "", nil, "", false, fmt.Errorf("go runtime not found: install Go and ensure 'go' is on PATH")
 		}
 		args := resolved
 		if !replaced {
-			args = append([]string{"test", "-cpuprofile=" + defaultProfPath}, resolved[1:]...)
+			args = append([]string{"test", "-cpuprofile=" + defaultProfName}, resolved[1:]...)
 		}
-		return goBin, args, profPath, nil
+		return goBin, args, profRelPath, usedDefault, nil
 	}
 
 	bin, err := exec.LookPath(resolved[0])
 	if err != nil {
-		return "", nil, "", fmt.Errorf("go target binary %q not found: %w", resolved[0], err)
+		return "", nil, "", false, fmt.Errorf("go target binary %q not found: %w", resolved[0], err)
 	}
-	return bin, resolved[1:], profPath, nil
+	return bin, resolved[1:], profRelPath, usedDefault, nil
 }
 
 type pprofFrame struct {
@@ -170,6 +197,10 @@ type pprofFrame struct {
 }
 
 func parsePprofRaw(raw, workspaceDir string) ([]Candidate, float64, error) {
+	return parsePprofRawWithRoots(raw, workspaceDir, workspaceDir, workspaceDir)
+}
+
+func parsePprofRawWithRoots(raw, workingCopyDir, workspaceDir, workDir string) ([]Candidate, float64, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 
 	type rawSample struct {
@@ -273,7 +304,7 @@ func parsePprofRaw(raw, workspaceDir string) ([]Candidate, float64, error) {
 		for _, locID := range s.locs {
 			frames := locs[locID]
 			for _, f := range frames {
-				rel, inProj := isWithinDir(workspaceDir, f.file)
+				rel, inProj := workspaceRelativeFromCopy(workingCopyDir, workspaceDir, workDir, f.file)
 				displayFile := filepath.ToSlash(f.file)
 				if inProj {
 					displayFile = rel

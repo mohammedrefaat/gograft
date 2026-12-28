@@ -13,7 +13,7 @@ import (
 
 const pythonCProfileRunScript = `
 import cProfile, os, runpy, sys
-out_path = sys.argv[1]
+out_path = os.path.abspath(sys.argv[1])
 args = sys.argv[2:]
 pr = cProfile.Profile()
 rc = 0
@@ -94,36 +94,38 @@ func (p *DefaultProfilePort) profilePython(ctx context.Context, opts profilerExe
 		return nil, fmt.Errorf("python cProfile does not support inline '-c' commands; provide a script path or '-m <module>'")
 	}
 
-	tmpDir, err := os.MkdirTemp("", "gograft-cprofile-*")
+	pstatsName, err := generateProfileFilename(".pstats")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create temp directory for cProfile: %w", err)
+		return nil, err
 	}
-	defer os.RemoveAll(tmpDir)
+	profileArgs := append([]string{"-c", pythonCProfileRunScript, pstatsName}, targetArgs...)
 
-	pstatsPath := filepath.Join(tmpDir, "profile.pstats")
-	profileArgs := append([]string{"-c", pythonCProfileRunScript, pstatsPath}, targetArgs...)
-
-	execRes, err := runSubprocess(ctx, opts.workDir, opts.timeout, pyBin, profileArgs, nil, opts.allowNetwork)
+	execRes, err := runSandboxed(ctx, p.sb, opts, pyBin, profileArgs, nil, pythonToolchainEnv)
 	if err != nil {
 		return nil, fmt.Errorf("python cProfile execution failed: %w", err)
 	}
+	defer execRes.cleanup()
 
+	pstatsPath := filepath.Join(execRes.workingCopyDir, pstatsName)
 	info, err := os.Stat(pstatsPath)
 	if err != nil || info.Size() == 0 {
-		return nil, fmt.Errorf("python cProfile produced no profile output at %q", pstatsPath)
+		return nil, fmt.Errorf("python cProfile produced no profile output at %q", pstatsName)
 	}
 
-	dumpRes, err := runSubprocess(ctx, opts.workDir, opts.timeout, pyBin, []string{"-c", pythonPstatsDumpScript, pstatsPath}, nil, true)
+	dumpRes, err := runToolOnProfileFile(ctx, p.sb, pstatsPath, opts.timeout, pyBin, func(stagedName string) []string {
+		return []string{"-c", pythonPstatsDumpScript, stagedName}
+	}, pythonToolchainEnv)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse python cProfile output: %w", err)
 	}
+	defer dumpRes.cleanup()
 
 	var report pythonPstatsReport
 	if err := json.Unmarshal([]byte(strings.TrimSpace(dumpRes.stdout)), &report); err != nil {
 		return nil, fmt.Errorf("failed to decode python cProfile JSON: %w", err)
 	}
 
-	candidates, err := buildPythonCandidates(report, opts.workspaceDir, opts.workDir)
+	candidates, err := buildPythonCandidatesWithRoots(report, execRes.workingCopyDir, opts.workspaceDir, opts.workDir)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +182,10 @@ func findPythonBinary() (string, error) {
 }
 
 func buildPythonCandidates(report pythonPstatsReport, workspaceDir, workDir string) ([]Candidate, error) {
+	return buildPythonCandidatesWithRoots(report, workspaceDir, workspaceDir, workDir)
+}
+
+func buildPythonCandidatesWithRoots(report pythonPstatsReport, workingCopyDir, workspaceDir, workDir string) ([]Candidate, error) {
 	if report.TotalTime <= 0 || len(report.Entries) == 0 {
 		return nil, fmt.Errorf("python cProfile produced no measured samples (0 functions)")
 	}
@@ -197,10 +203,7 @@ func buildPythonCandidates(report pythonPstatsReport, workspaceDir, workDir stri
 		if isIgnoredPythonEntry(e) {
 			continue
 		}
-		rel, ok := isWithinDir(workspaceDir, e.File)
-		if !ok && workDir != workspaceDir {
-			rel, ok = isWithinDir(workDir, e.File)
-		}
+		rel, ok := workspaceRelativeFromCopy(workingCopyDir, workspaceDir, workDir, e.File)
 		display := filepath.ToSlash(e.File)
 		if ok {
 			display = rel
