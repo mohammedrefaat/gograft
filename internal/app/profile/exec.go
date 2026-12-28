@@ -154,6 +154,20 @@ func isWithinDir(baseDir, targetPath string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	if rel, ok := relWithinDir(absBase, absTarget); ok {
+		return rel, true
+	}
+	// Resolve symlinks (e.g. macOS /var -> /private/var) so paths reported by
+	// runtimes like Node.js and Go pprof still match symlinked workspace roots.
+	realBase, errBase := filepath.EvalSymlinks(absBase)
+	realTarget, errTarget := filepath.EvalSymlinks(absTarget)
+	if errBase != nil || errTarget != nil {
+		return "", false
+	}
+	return relWithinDir(realBase, realTarget)
+}
+
+func relWithinDir(absBase, absTarget string) (string, bool) {
 	if runtime.GOOS == "windows" {
 		if !strings.EqualFold(filepath.VolumeName(absBase), filepath.VolumeName(absTarget)) {
 			return "", false
