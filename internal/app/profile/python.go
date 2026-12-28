@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -100,19 +99,18 @@ func (p *DefaultProfilePort) profilePython(ctx context.Context, opts profilerExe
 	}
 	profileArgs := append([]string{"-c", pythonCProfileRunScript, pstatsName}, targetArgs...)
 
-	execRes, err := runSandboxed(ctx, p.sb, opts, pyBin, profileArgs, nil, pythonToolchainEnv)
+	execRes, err := runSandboxed(ctx, p.sb, p.warnWriter, true, opts, pyBin, profileArgs, nil, pythonToolchainEnv)
 	if err != nil {
 		return nil, fmt.Errorf("python cProfile execution failed: %w", err)
 	}
 	defer execRes.cleanup()
 
-	pstatsPath := filepath.Join(execRes.workingCopyDir, pstatsName)
-	info, err := os.Stat(pstatsPath)
-	if err != nil || info.Size() == 0 {
-		return nil, fmt.Errorf("python cProfile produced no profile output at %q", pstatsName)
+	pstatsPath, err := locateProfileFile(execRes.workingCopyDir, pstatsName, false)
+	if err != nil {
+		return nil, fmt.Errorf("python cProfile produced no valid profile output at %q: %w", pstatsName, err)
 	}
 
-	dumpRes, err := runToolOnProfileFile(ctx, p.sb, pstatsPath, opts.timeout, pyBin, func(stagedName string) []string {
+	dumpRes, err := runToolOnProfileFile(ctx, p.sb, p.warnWriter, execRes.workingCopyDir, pstatsPath, opts.timeout, pyBin, func(stagedName string) []string {
 		return []string{"-c", pythonPstatsDumpScript, stagedName}
 	}, pythonToolchainEnv)
 	if err != nil {

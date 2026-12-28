@@ -250,6 +250,8 @@ func TestDiff_ZeroCasesAndMismatchGuards(t *testing.T) {
 		name           string
 		port           *fakeReplayComparatorPort
 		wantTotalCases int
+		wantMatched    int
+		wantMismatched int
 		wantPassed     bool
 		wantSummarySub string
 	}{
@@ -265,6 +267,8 @@ func TestDiff_ZeroCasesAndMismatchGuards(t *testing.T) {
 				},
 			},
 			wantTotalCases: 0,
+			wantMatched:    0,
+			wantMismatched: 0,
 			wantPassed:     false,
 			wantSummarySub: "0/0",
 		},
@@ -282,6 +286,8 @@ func TestDiff_ZeroCasesAndMismatchGuards(t *testing.T) {
 				},
 			},
 			wantTotalCases: 0,
+			wantMatched:    0,
+			wantMismatched: 0,
 			wantPassed:     false,
 			wantSummarySub: "0/0",
 		},
@@ -301,6 +307,8 @@ func TestDiff_ZeroCasesAndMismatchGuards(t *testing.T) {
 				},
 			},
 			wantTotalCases: 1,
+			wantMatched:    0,
+			wantMismatched: 1,
 			wantPassed:     false,
 			wantSummarySub: "FAIL",
 		},
@@ -316,6 +324,10 @@ func TestDiff_ZeroCasesAndMismatchGuards(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, out)
 			assert.Equal(t, tc.wantTotalCases, out.TotalCases)
+			assert.Equal(t, tc.wantMatched, out.Matched)
+			assert.Equal(t, tc.wantMatched, out.MatchedCases)
+			assert.Equal(t, tc.wantMismatched, out.Mismatched)
+			assert.Equal(t, tc.wantMismatched, out.MismatchedCases)
 			assert.Equal(t, tc.wantPassed, out.Passed)
 			assert.Contains(t, out.Summary, tc.wantSummarySub)
 

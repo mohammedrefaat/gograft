@@ -1,10 +1,12 @@
 package profile
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,4 +224,139 @@ func TestPrepareGoProfileCommand_RejectsOutsideCPUProfile(t *testing.T) {
 		_, _, _, _, err = prepareGoProfileCommand([]string{"go", "test", "-cpuprofile", outsideProf, "."}, workDir, ".gograft-profile-default.pprof")
 		require.Error(t, err)
 	}
+}
+
+func TestLocateAndReadProfileFile_RejectsUnsafeFiles(t *testing.T) {
+	workCopy := t.TempDir()
+	outside := t.TempDir()
+
+	// Valid regular file.
+	validPath := filepath.Join(workCopy, "valid.cpuprofile")
+	require.NoError(t, os.WriteFile(validPath, []byte(`{"nodes":[]}`), 0o600))
+	found, err := locateProfileFile(workCopy, "valid.cpuprofile", false)
+	require.NoError(t, err)
+	assert.Equal(t, validPath, found)
+	data, err := readRegularProfileFile(workCopy, found, 1024)
+	require.NoError(t, err)
+	assert.Equal(t, `{"nodes":[]}`, string(data))
+
+	// Empty file rejected.
+	emptyPath := filepath.Join(workCopy, "empty.pstats")
+	require.NoError(t, os.WriteFile(emptyPath, nil, 0o600))
+	_, err = locateProfileFile(workCopy, "empty.pstats", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "empty")
+
+	// Oversized file rejected by read and copy helpers.
+	bigPath := filepath.Join(workCopy, "big.pprof")
+	require.NoError(t, os.WriteFile(bigPath, []byte("0123456789abcdef"), 0o600))
+	_, err = readRegularProfileFile(workCopy, bigPath, 8)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum allowed size")
+	err = copyFileTo(bigPath, filepath.Join(outside, "dst.pprof"), true, 8)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum allowed size")
+
+	// Symlink file pointing outside working copy rejected (direct lookup, walk, and copy).
+	secretTarget := filepath.Join(outside, "secret.txt")
+	require.NoError(t, os.WriteFile(secretTarget, []byte("TOP-SECRET"), 0o600))
+	linkPath := filepath.Join(workCopy, "link.pstats")
+	if err := os.Symlink(secretTarget, linkPath); err != nil {
+		t.Skipf("symlinks not supported in this environment: %v", err)
+	}
+
+	_, err = locateProfileFile(workCopy, "link.pstats", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not a regular file")
+
+	_, err = locateProfileFile(workCopy, "link.pstats", true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not a regular file")
+
+	_, err = readRegularProfileFile(workCopy, linkPath, 1024)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not a regular file")
+
+	err = copyFileTo(linkPath, filepath.Join(outside, "copied.pstats"), true, 1024)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not a regular file")
+
+	// Symlinked intermediate directory escaping working copy rejected.
+	linkDir := filepath.Join(workCopy, "escape_dir")
+	require.NoError(t, os.Symlink(outside, linkDir))
+	_, err = locateProfileFile(workCopy, "escape_dir/secret.txt", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "escapes working copy")
+}
+
+type warningSandboxRunner struct{}
+
+func (warningSandboxRunner) Run(_ context.Context, _ sandbox.Config) (*sandbox.Result, error) {
+	return &sandbox.Result{
+		ExitCode:      1,
+		Stderr:        sandbox.BestEffortWarning + "\nboom details",
+		IsolationMode: "best-effort",
+		IsolationWarn: sandbox.BestEffortWarning,
+	}, nil
+}
+
+func TestRunSandboxed_EmitsBestEffortWarningOnceAndStripsFromError(t *testing.T) {
+	var warnBuf bytes.Buffer
+	_, err := runSandboxed(context.Background(), warningSandboxRunner{}, &warnBuf, true, profilerExecOptions{
+		workDir:      t.TempDir(),
+		workspaceDir: t.TempDir(),
+		allowNetwork: false,
+		timeout:      5 * time.Second,
+	}, "tool", nil, nil, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "boom details")
+	assert.NotContains(t, err.Error(), sandbox.BestEffortWarning)
+	assert.Equal(t, 1, strings.Count(warnBuf.String(), sandbox.BestEffortWarning))
+}
+
+func TestProfile_CwdSubdirFindsProfileAndMapsRelativePath(t *testing.T) {
+	pyBin, err := findPythonBinary()
+	if err != nil {
+		t.Skipf("python runtime not installed on PATH: %v", err)
+	}
+
+	root := t.TempDir()
+	subDir := filepath.Join(root, "sub")
+	require.NoError(t, os.MkdirAll(subDir, 0o755))
+
+	script := `def sub_hot_target(n):
+    acc = 0
+    for i in range(n):
+        acc += (i * 13) % 89
+    return acc
+
+total = 0
+for _ in range(10):
+    total += sub_hot_target(30000)
+print(total)
+`
+	require.NoError(t, os.WriteFile(filepath.Join(subDir, "subwork.py"), []byte(script), 0o644))
+
+	var warnBuf bytes.Buffer
+	port := NewDefaultProfilePort(WithWarningWriter(&warnBuf))
+	res, err := port.ProfileUnitWithOptions(context.Background(), RunOptions{
+		Dir:      root,
+		UnitID:   "py/sub",
+		Language: "python",
+		Cmd:      filepath.ToSlash(pyBin) + " subwork.py",
+		Cwd:      "sub",
+		Top:      10,
+		Timeout:  30 * time.Second,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Candidates)
+
+	found := false
+	for _, c := range res.Candidates {
+		if c.FunctionName == "sub_hot_target" {
+			found = true
+			assert.Equal(t, "sub/subwork.py", c.File)
+		}
+	}
+	assert.True(t, found, "expected sub_hot_target in candidates: %+v", res.Candidates)
 }

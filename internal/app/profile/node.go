@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -59,16 +58,19 @@ func (p *DefaultProfilePort) profileNode(ctx context.Context, language string, o
 		"--cpu-prof-name=" + profName,
 	}, targetArgs...)
 
-	execRes, err := runSandboxed(ctx, p.sb, opts, nodeBin, nodeArgs, nil, nodeToolchainEnv)
+	execRes, err := runSandboxed(ctx, p.sb, p.warnWriter, true, opts, nodeBin, nodeArgs, nil, nodeToolchainEnv)
 	if err != nil {
 		return nil, fmt.Errorf("node cpuprofile execution failed: %w", err)
 	}
 	defer execRes.cleanup()
 
-	profPath := filepath.Join(execRes.workingCopyDir, profName)
-	data, err := os.ReadFile(profPath)
+	profPath, err := locateProfileFile(execRes.workingCopyDir, profName, false)
 	if err != nil {
-		return nil, fmt.Errorf("node cpuprofile produced no output at %q: %w", profName, err)
+		return nil, fmt.Errorf("node cpuprofile produced no valid output at %q: %w", profName, err)
+	}
+	data, err := readRegularProfileFile(execRes.workingCopyDir, profPath, maxProfileFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("node cpuprofile output %q rejected: %w", profName, err)
 	}
 
 	var prof v8CPUProfile

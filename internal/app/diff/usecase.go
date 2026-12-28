@@ -127,19 +127,23 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 	})
 
 	passed := report.TotalCases > 0 && report.FailedCases == 0 && len(mismatches) == 0
+	failCount := report.FailedCases
+	if len(mismatches) > failCount {
+		failCount = len(mismatches)
+	}
+	matchedCount := report.PassedCases
+	if report.TotalCases >= failCount && matchedCount > report.TotalCases-failCount {
+		matchedCount = report.TotalCases - failCount
+	}
 
 	var summary string
 	switch {
 	case report.TotalCases == 0:
 		summary = fmt.Sprintf("FAIL: 0/0 cases evaluated for unit %q (zero cases is a failure)", in.UnitID)
-	case report.FailedCases > 0 || len(mismatches) > 0:
-		failCount := report.FailedCases
-		if len(mismatches) > failCount {
-			failCount = len(mismatches)
-		}
+	case failCount > 0:
 		summary = fmt.Sprintf("FAIL: %d/%d cases failed verification", failCount, report.TotalCases)
 	default:
-		summary = fmt.Sprintf("PASS: 100%% replay matched (%d/%d cases)", report.PassedCases, report.TotalCases)
+		summary = fmt.Sprintf("PASS: 100%% replay matched (%d/%d cases)", matchedCount, report.TotalCases)
 	}
 
 	return &Output{
@@ -148,10 +152,10 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		Target:          in.Target,
 		Mode:            in.Mode,
 		TotalCases:      report.TotalCases,
-		MatchedCases:    report.PassedCases,
-		Matched:         report.PassedCases,
-		MismatchedCases: report.FailedCases,
-		Mismatched:      report.FailedCases,
+		MatchedCases:    matchedCount,
+		Matched:         matchedCount,
+		MismatchedCases: failCount,
+		Mismatched:      failCount,
 		Passed:          passed,
 		Mismatches:      mismatches,
 		MismatchList:    mismatches,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -54,15 +55,26 @@ func WithSandbox(r sandbox.Runner) DefaultPortOption {
 	}
 }
 
+// WithWarningWriter overrides the writer receiving best-effort sandbox warnings (default: os.Stderr).
+func WithWarningWriter(w io.Writer) DefaultPortOption {
+	return func(p *DefaultProfilePort) {
+		if w != nil {
+			p.warnWriter = w
+		}
+	}
+}
+
 // DefaultProfilePort implements ProfilePort and ProfileUnitWithOptionsPort.
 type DefaultProfilePort struct {
-	sb sandbox.Runner
+	sb         sandbox.Runner
+	warnWriter io.Writer
 }
 
 // NewDefaultProfilePort creates a new DefaultProfilePort.
 func NewDefaultProfilePort(opts ...DefaultPortOption) *DefaultProfilePort {
 	p := &DefaultProfilePort{
-		sb: sandbox.New(),
+		sb:         sandbox.New(),
+		warnWriter: os.Stderr,
 	}
 	for _, opt := range opts {
 		if opt != nil {

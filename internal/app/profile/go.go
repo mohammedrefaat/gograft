@@ -2,6 +2,7 @@ package profile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -44,7 +45,7 @@ func (p *DefaultProfilePort) profileGo(ctx context.Context, opts profilerExecOpt
 		"GOGRAFT_CPUPROFILE": profRelPath,
 	}
 
-	execRes, err := runSandboxed(ctx, p.sb, opts, bin, args, extraEnv, goToolchainEnv)
+	execRes, err := runSandboxed(ctx, p.sb, p.warnWriter, true, opts, bin, args, extraEnv, goToolchainEnv)
 	if err != nil {
 		return nil, fmt.Errorf("go profile execution failed: %w", err)
 	}
@@ -52,14 +53,13 @@ func (p *DefaultProfilePort) profileGo(ctx context.Context, opts profilerExecOpt
 
 	profPath, err := locateProfileFile(execRes.workingCopyDir, profRelPath, usedDefault)
 	if err != nil {
-		return nil, fmt.Errorf("go command exited without producing a CPU profile at %q; use 'go test ...', include '-cpuprofile=<path>' or '{cpuprofile}', honor GOGRAFT_CPUPROFILE, or pass --profile-file", profRelPath)
-	}
-	info, err := os.Stat(profPath)
-	if err != nil || info.Size() == 0 {
-		return nil, fmt.Errorf("go command exited without producing a CPU profile at %q; use 'go test ...', include '-cpuprofile=<path>' or '{cpuprofile}', honor GOGRAFT_CPUPROFILE, or pass --profile-file", profRelPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("go command exited without producing a CPU profile at %q; use 'go test ...', include '-cpuprofile=<path>' or '{cpuprofile}', honor GOGRAFT_CPUPROFILE, or pass --profile-file", profRelPath)
+		}
+		return nil, fmt.Errorf("go profile output %q rejected: %w", profRelPath, err)
 	}
 
-	res, err := p.profileGoFileWithRoots(ctx, execRes.workingCopyDir, opts.workspaceDir, opts.workDir, profPath, opts.timeout)
+	res, err := p.profileGoFileWithRoots(ctx, execRes.workingCopyDir, opts.workspaceDir, opts.workDir, profPath, true, opts.timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -70,24 +70,21 @@ func (p *DefaultProfilePort) profileGo(ctx context.Context, opts profilerExecOpt
 }
 
 func (p *DefaultProfilePort) profileGoFile(ctx context.Context, workspaceDir, profPath string, timeout time.Duration) (*ProfileExecutionResult, error) {
-	return p.profileGoFileWithRoots(ctx, workspaceDir, workspaceDir, workspaceDir, profPath, timeout)
+	return p.profileGoFileWithRoots(ctx, workspaceDir, workspaceDir, workspaceDir, profPath, false, timeout)
 }
 
-func (p *DefaultProfilePort) profileGoFileWithRoots(ctx context.Context, workingCopyDir, workspaceDir, workDir, profPath string, timeout time.Duration) (*ProfileExecutionResult, error) {
+func (p *DefaultProfilePort) profileGoFileWithRoots(ctx context.Context, workingCopyDir, workspaceDir, workDir, profPath string, fromSandbox bool, timeout time.Duration) (*ProfileExecutionResult, error) {
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		return nil, fmt.Errorf("go runtime not found: install Go and ensure 'go' is on PATH")
 	}
 
-	info, err := os.Stat(profPath)
-	if err != nil {
-		return nil, fmt.Errorf("go profile file %q not accessible: %w", profPath, err)
-	}
-	if info.Size() == 0 {
-		return nil, fmt.Errorf("go profile file %q is empty", profPath)
+	sandboxDir := ""
+	if fromSandbox {
+		sandboxDir = workingCopyDir
 	}
 
-	rawRes, err := runToolOnProfileFile(ctx, p.sb, profPath, timeout, goBin, func(stagedName string) []string {
+	rawRes, err := runToolOnProfileFile(ctx, p.sb, p.warnWriter, sandboxDir, profPath, timeout, goBin, func(stagedName string) []string {
 		return []string{"tool", "pprof", "-raw", stagedName}
 	}, goToolchainEnv)
 	if err != nil {
