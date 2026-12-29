@@ -68,7 +68,11 @@ func (r *execRunner) runLinuxNamespaces(ctx context.Context, cfg Config, working
 	cmd.Stdout = stdoutWriter
 	cmd.Stderr = stderrWriter
 
-	cloneFlags := uintptr(syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC | syscall.CLONE_NEWUTS | syscall.CLONE_NEWUSER)
+	// Do not pass CLONE_NEWPID without remounting /proc and using an init shim:
+	// exec'ing a child directly as PID 1 with the host's /proc mounted causes
+	// getpid() to disagree with /proc/self, crashing runtimes like Node.js/V8
+	// during startup without actually hiding host PIDs.
+	cloneFlags := uintptr(syscall.CLONE_NEWNS | syscall.CLONE_NEWIPC | syscall.CLONE_NEWUTS | syscall.CLONE_NEWUSER)
 	if !cfg.AllowNetwork {
 		cloneFlags |= syscall.CLONE_NEWNET
 	}

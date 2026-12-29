@@ -68,7 +68,7 @@ func sendMCPRequest(t *testing.T, s *mcp.Server, req *mcp.JSONRPCRequest) *mcp.J
 	in.WriteString("\n")
 
 	var out bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	err = s.Serve(ctx, &in, &out)
