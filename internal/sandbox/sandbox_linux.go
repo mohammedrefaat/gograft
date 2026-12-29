@@ -9,16 +9,27 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 )
 
 func isUnprivilegedUsernsDisabled() bool {
-	data, err := os.ReadFile("/proc/sys/kernel/unprivileged_userns_clone")
-	if err == nil {
+	if data, err := os.ReadFile("/proc/sys/kernel/unprivileged_userns_clone"); err == nil {
 		if strings.TrimSpace(string(data)) == "0" {
 			return true
+		}
+	}
+	// On Ubuntu 24.04+/26.04+, AppArmor restricts unprivileged user namespaces
+	// for unconfined binaries (e.g. direct Cloneflags from Go), causing runtimes
+	// like Node.js/V8 to abort on startup, while bwrap ships with an explicit
+	// AppArmor profile permitting userns.
+	if os.Geteuid() != 0 {
+		if data, err := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"); err == nil {
+			if strings.TrimSpace(string(data)) == "1" {
+				return true
+			}
 		}
 	}
 	return false
@@ -128,7 +139,7 @@ func (r *execRunner) runBubblewrap(ctx context.Context, bwrapPath string, cfg Co
 	}
 
 	env := r.buildEnv(cfg, false)
-	if cfg.Command == "go" {
+	if filepath.Base(cfg.Command) == "go" {
 		// Bubblewrap mounts a writable tmpfs at /tmp while $HOME may be read-only.
 		hasGOCACHE := false
 		for i, kv := range env {
@@ -156,6 +167,18 @@ func (r *execRunner) runBubblewrap(ctx context.Context, bwrapPath string, cfg Co
 
 	if workingDir != "" {
 		bwrapArgs = append(bwrapArgs, "--bind", workingDir, workingDir, "--chdir", workingDir)
+	}
+
+	// Because --tmpfs /tmp hides host /tmp entries outside workingDir, expose
+	// an absolute command binary under /tmp (such as go test binaries or
+	// compiled temp helpers) read-only so bwrap can exec it.
+	if filepath.IsAbs(cfg.Command) {
+		cleanCmd := filepath.Clean(cfg.Command)
+		cleanWD := filepath.Clean(workingDir)
+		inWorkingDir := workingDir != "" && (cleanCmd == cleanWD || strings.HasPrefix(cleanCmd, cleanWD+string(os.PathSeparator)))
+		if strings.HasPrefix(cleanCmd, "/tmp/") && !inWorkingDir {
+			bwrapArgs = append(bwrapArgs, "--ro-bind", cleanCmd, cleanCmd)
+		}
 	}
 
 	bwrapArgs = append(bwrapArgs, "--", cfg.Command)
