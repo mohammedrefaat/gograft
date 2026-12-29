@@ -134,23 +134,41 @@ func (r *execRunner) runLinuxNamespaces(ctx context.Context, cfg Config, working
 }
 
 func (r *execRunner) runBubblewrap(ctx context.Context, bwrapPath string, cfg Config, workingDir string, stdoutWriter, stderrWriter io.Writer) (*Result, error) {
+	// Mirror exec.Command semantics: fail before spawning bwrap when the target
+	// command cannot be resolved, rather than letting bwrap exit with status 1.
+	lookupCmd := cfg.Command
+	if !filepath.IsAbs(lookupCmd) && strings.ContainsRune(lookupCmd, os.PathSeparator) && workingDir != "" {
+		lookupCmd = filepath.Join(workingDir, lookupCmd)
+	}
+	if _, err := exec.LookPath(lookupCmd); err != nil {
+		return nil, err
+	}
+
 	res := &Result{
 		IsolationMode: "bubblewrap",
 	}
 
 	env := r.buildEnv(cfg, false)
+	var bwrapGoCacheHost string
 	if filepath.Base(cfg.Command) == "go" {
-		// Bubblewrap mounts a writable tmpfs at /tmp while $HOME may be read-only.
+		// Bubblewrap mounts a fresh tmpfs at /tmp while $HOME is read-only.
+		// Bind a dedicated per-UID cache directory so Go 1.27+ doesn't recompile
+		// stdlib and `go tool pprof` from scratch on every sandbox invocation.
+		const sandboxGoCache = "/tmp/go-build-cache"
+		hostCache := filepath.Join(os.TempDir(), fmt.Sprintf("gograft-bwrap-gocache-%d", os.Getuid()))
+		if err := os.MkdirAll(hostCache, 0700); err == nil {
+			bwrapGoCacheHost = hostCache
+		}
 		hasGOCACHE := false
 		for i, kv := range env {
 			if strings.HasPrefix(kv, "GOCACHE=") {
-				env[i] = "GOCACHE=/tmp/go-build-cache"
+				env[i] = "GOCACHE=" + sandboxGoCache
 				hasGOCACHE = true
 				break
 			}
 		}
 		if !hasGOCACHE {
-			env = append(env, "GOCACHE=/tmp/go-build-cache")
+			env = append(env, "GOCACHE="+sandboxGoCache)
 		}
 	}
 
@@ -159,6 +177,10 @@ func (r *execRunner) runBubblewrap(ctx context.Context, bwrapPath string, cfg Co
 		"--dev", "/dev",
 		"--proc", "/proc",
 		"--tmpfs", "/tmp",
+	}
+
+	if bwrapGoCacheHost != "" {
+		bwrapArgs = append(bwrapArgs, "--bind", bwrapGoCacheHost, "/tmp/go-build-cache")
 	}
 
 	if !cfg.AllowNetwork {
