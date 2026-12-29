@@ -284,8 +284,8 @@ func TestRunner_OutboundNetworkFailsByDefault(t *testing.T) {
 		if res.IsolationWarn != BestEffortWarning {
 			t.Errorf("expected IsolationWarn %q, got %q", BestEffortWarning, res.IsolationWarn)
 		}
-		if !strings.Contains(res.Stderr, BestEffortWarning) {
-			t.Errorf("expected stderr to contain BestEffortWarning, got: %s", res.Stderr)
+		if strings.Contains(res.Stderr, BestEffortWarning) {
+			t.Errorf("expected captured child stderr to remain pure (without BestEffortWarning), got: %s", res.Stderr)
 		}
 	}
 }
