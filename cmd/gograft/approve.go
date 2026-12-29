@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,7 +27,10 @@ func runApprove(global *GlobalFlags, args []string, stdout, stderr io.Writer) er
 	dirFlag := fs.String("dir", ".", "Path to workspace repository root")
 
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	unitID := *unitIDFlag
@@ -34,7 +38,7 @@ func runApprove(global *GlobalFlags, args []string, stdout, stderr io.Writer) er
 		unitID = fs.Arg(0)
 	}
 	if unitID == "" {
-		return fmt.Errorf("unit ID is required (e.g. 'gograft approve <unit>')")
+		return exitErrorf(ExitCodeUsage, "unit ID is required (e.g. 'gograft approve <unit>')")
 	}
 
 	absPath, err := filepath.Abs(*dirFlag)

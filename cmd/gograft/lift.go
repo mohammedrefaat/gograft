@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -38,7 +39,10 @@ func runLift(global *GlobalFlags, args []string, stdout, stderr io.Writer) error
 	skipBuildFlag := fs.Bool("skip-build", false, "Skip the go build compilation check on the copy")
 
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	unitID := *unitIDFlag

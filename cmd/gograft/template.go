@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -35,7 +36,10 @@ func runTemplateNamed(cmdName string, global *GlobalFlags, args []string, stdout
 	withSkills := fs.Bool("skills", false, "Also write .gograft/skills.md from the built-in skill definitions")
 
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	registry := templates.DefaultRegistry()

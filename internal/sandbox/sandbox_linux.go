@@ -207,7 +207,8 @@ func (r *execRunner) runBestEffortLinux(ctx context.Context, cfg Config, working
 		IsolationWarn: BestEffortWarning,
 	}
 
-	_, _ = io.WriteString(stderrWriter, BestEffortWarning+"\n")
+	// Emit best-effort warning to host diagnostics without polluting captured child stderr.
+	_, _ = fmt.Fprintln(os.Stderr, BestEffortWarning)
 
 	env := r.buildEnv(cfg, true)
 

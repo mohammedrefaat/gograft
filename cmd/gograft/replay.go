@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -38,12 +39,15 @@ func runReplay(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 
 	dirPath := fs.String("dir", ".", "Path to workspace repository root")
 
-	if err := fs.Parse(args); err != nil {
-		return err
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	if *unitID == "" {
-		return fmt.Errorf("flag --unit (-u) is required")
+		return exitErrorf(ExitCodeUsage, "flag --unit (-u) is required")
 	}
 
 	absPath, err := filepath.Abs(*dirPath)
@@ -157,7 +161,7 @@ func runReplay(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 
 func buildTargetReplayDriver(target string) (adapterkit.Replay, error) {
 	if target == "" {
-		return nil, fmt.Errorf("target ported implementation must be specified with --target")
+		return nil, exitErrorf(ExitCodeUsage, "target ported implementation must be specified with --target")
 	}
 
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {

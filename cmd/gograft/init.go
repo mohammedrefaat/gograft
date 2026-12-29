@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,7 +27,10 @@ func runInit(global *GlobalFlags, args []string, stdout, stderr io.Writer) error
 
 	orderedArgs := reorderArgs(fs, args)
 	if err := fs.Parse(orderedArgs); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	targetDir := "."
