@@ -179,6 +179,17 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 }
 
 func (s *Server) handleRequest(ctx context.Context, req *JSONRPCRequest) *JSONRPCResponse {
+	if req.JSONRPC != "2.0" {
+		return &JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error: &JSONRPCError{
+				Code:    CodeInvalidRequest,
+				Message: fmt.Sprintf("invalid jsonrpc version %q: expected \"2.0\"", req.JSONRPC),
+			},
+		}
+	}
+
 	switch req.Method {
 	case "initialize":
 		return &JSONRPCResponse{
