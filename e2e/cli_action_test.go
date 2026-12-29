@@ -179,7 +179,7 @@ func TestE2E_Area5_CompiledCLICoreCommands(t *testing.T) {
 	require.NoError(t, err)
 
 	// 8. approve (rejected without --skip-shadow, succeeds with --skip-shadow)
-	stdout, stderr, code = runGograft(t, wsDir, nil, "approve", "--unit=calc", "--dir=.")
+	_, stderr, code = runGograft(t, wsDir, nil, "approve", "--unit=calc", "--dir=.")
 	assert.Equal(t, 1, code, "approve without --skip-shadow should fail")
 	assert.Contains(t, stderr, "--skip-shadow")
 
