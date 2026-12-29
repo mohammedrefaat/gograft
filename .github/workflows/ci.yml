@@ -134,6 +134,31 @@ jobs:
       - name: Build all packages
         run: go build ./...
 
+      - name: Diagnose Node.js in Linux namespaces (temporary)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set +e
+          echo "=== environment ==="
+          id
+          uname -a
+          cat /etc/os-release | head -n 4
+          which node && node -v
+          ls -la "$(which node)"
+          which bwrap || echo "no bwrap"
+          cat /proc/sys/kernel/unprivileged_userns_clone 2>&1 || true
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>&1 || true
+          for f in -Ur -Urm -Uru -Uri -Urn -Urmuin -Urmuinpf; do
+            echo "=== unshare $f ==="
+            unshare $f -- /usr/local/bin/node --cpu-prof --cpu-prof-dir=/tmp -e "console.log('ok')" 2>&1
+            echo "EXIT=$?"
+          done
+          echo "=== minimal env + unshare -Urmuin ==="
+          env -i PATH="$PATH" HOME="$HOME" TMPDIR=/tmp unshare -Urmuin -- /usr/local/bin/node --cpu-prof --cpu-prof-dir=/tmp -e "console.log('ok')" 2>&1
+          echo "EXIT=$?"
+          rm -f /tmp/CPU.*.cpuprofile
+          exit 0
+
       - name: Run Tests
         shell: bash
         run: |
