@@ -193,10 +193,6 @@ type pprofFrame struct {
 	line int
 }
 
-func parsePprofRaw(raw, workspaceDir string) ([]Candidate, float64, error) {
-	return parsePprofRawWithRoots(raw, workspaceDir, workspaceDir, workspaceDir)
-}
-
 func parsePprofRawWithRoots(raw, workingCopyDir, workspaceDir, workDir string) ([]Candidate, float64, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 

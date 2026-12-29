@@ -116,10 +116,6 @@ func resolveNodeBinaryAndArgs(tokens []string) (string, []string, error) {
 	return bin, tokens, nil
 }
 
-func buildNodeCandidates(prof v8CPUProfile, workspaceDir, workDir string) ([]Candidate, float64, error) {
-	return buildNodeCandidatesWithRoots(prof, workspaceDir, workspaceDir, workDir)
-}
-
 func buildNodeCandidatesWithRoots(prof v8CPUProfile, workingCopyDir, workspaceDir, workDir string) ([]Candidate, float64, error) {
 	if len(prof.Nodes) == 0 {
 		return nil, 0, fmt.Errorf("v8 cpuprofile produced no measured samples (0 functions)")

@@ -159,14 +159,18 @@ func runSandboxed(ctx context.Context, sb sandbox.Runner, warnWriter io.Writer, 
 
 	if res.ExitCode != 0 {
 		_ = cleanup()
+		modeInfo := ""
+		if res.IsolationMode != "" {
+			modeInfo = fmt.Sprintf(" (sandbox=%s)", res.IsolationMode)
+		}
 		errTail := truncateSnippet(strings.TrimSpace(cleanedStderr), maxCapturedErrBytes)
 		if errTail == "" {
 			errTail = truncateSnippet(strings.TrimSpace(res.Stdout), maxCapturedErrBytes)
 		}
 		if errTail != "" {
-			return nil, fmt.Errorf("command %q exited with code %d: %s", binary, res.ExitCode, errTail)
+			return nil, fmt.Errorf("command %q exited with code %d%s: %s", binary, res.ExitCode, modeInfo, errTail)
 		}
-		return nil, fmt.Errorf("command %q exited with code %d", binary, res.ExitCode)
+		return nil, fmt.Errorf("command %q exited with code %d%s", binary, res.ExitCode, modeInfo)
 	}
 
 	return &sandboxExecOutput{
@@ -293,7 +297,7 @@ func copyFileTo(src, dst string, requireNoSymlink bool, maxBytes int64) error {
 	var info os.FileInfo
 	var err error
 	if requireNoSymlink {
-		info, err = validateRegularProfileFile(src, maxBytes)
+		_, err = validateRegularProfileFile(src, maxBytes)
 	} else {
 		info, err = os.Stat(src)
 		if err == nil {

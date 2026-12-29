@@ -179,10 +179,6 @@ func findPythonBinary() (string, error) {
 	return "", fmt.Errorf("python runtime not found: install python3 or python and ensure it is on PATH")
 }
 
-func buildPythonCandidates(report pythonPstatsReport, workspaceDir, workDir string) ([]Candidate, error) {
-	return buildPythonCandidatesWithRoots(report, workspaceDir, workspaceDir, workDir)
-}
-
 func buildPythonCandidatesWithRoots(report pythonPstatsReport, workingCopyDir, workspaceDir, workDir string) ([]Candidate, error) {
 	if report.TotalTime <= 0 || len(report.Entries) == 0 {
 		return nil, fmt.Errorf("python cProfile produced no measured samples (0 functions)")
