@@ -13,6 +13,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/mohammedrefaat/gograft/internal/app/gate"
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 )
 
 func runGate(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
@@ -88,6 +90,14 @@ Exit Codes:
 	}
 
 	ctx := context.Background()
+	commitSHA, err := gitutil.ResolveCommitSHA(ctx, absDir)
+	if err != nil {
+		return exitErrorf(ExitCodeFail, "cannot run gate without a valid git HEAD commit: %w", err)
+	}
+	if err := gitutil.RequireCleanTree(ctx, absDir); err != nil {
+		return exitErrorf(ExitCodeFail, "%w", err)
+	}
+
 	in := gate.Input{
 		UnitID:            *unitID,
 		Profile:           *profile,
@@ -102,22 +112,43 @@ Exit Codes:
 		return exitErrorf(ExitCodeInternal, "gate error: %w", err)
 	}
 
-	var buf bytes.Buffer
+	afterSHA, err := gitutil.ResolveCommitSHA(ctx, absDir)
+	if err != nil {
+		return exitErrorf(ExitCodeFail, "cannot verify gate commit SHA after run: %w", err)
+	}
+	if afterSHA != commitSHA {
+		return exitErrorf(ExitCodeFail, "HEAD changed during gate run (%s -> %s)", commitSHA, afterSHA)
+	}
+	if err := gitutil.RequireCleanTree(ctx, absDir); err != nil {
+		return exitErrorf(ExitCodeFail, "%w", err)
+	}
+
 	if *jsonOutput {
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return exitErrorf(ExitCodeInternal, "failed to serialize json output: %w", err)
 		}
-		buf.Write(data)
-		buf.WriteString("\n")
+		redacted, err := redactor.RedactJSONBytes(data, "  ")
+		if err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact gate json output: %w", err)
+		}
+		if _, err := stdout.Write(append(redacted, '\n')); err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to write gate json output: %w", err)
+		}
 	} else {
+		var buf bytes.Buffer
 		formatGateOutput(&buf, out)
+		if err := redactor.WriteRedactedString(stdout, buf.String()); err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact gate output: %w", err)
+		}
 	}
 
-	_, _ = io.Copy(stdout, &buf)
-
 	if !out.Passed {
-		return exitErrorf(ExitCodeFail, "%s", out.Summary)
+		redactedSummary, err := redactor.RedactString(out.Summary)
+		if err != nil {
+			return exitErrorf(ExitCodeFail, "quality gate failed (redaction failed: %v)", err)
+		}
+		return exitErrorf(ExitCodeFail, "%s", redactedSummary)
 	}
 
 	return nil

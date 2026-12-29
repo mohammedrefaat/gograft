@@ -1516,7 +1516,7 @@ func TestValidateV2_Evidence(t *testing.T) {
 				"unit_id": "pkg/auth",
 				"commit_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
 				"profile": "full",
-				"profile_version": "1.1.0",
+				"profile_version": "1.2.0",
 				"profile_checks": ["build", "format", "vet", "staticcheck", "race", "govulncheck", "replay", "error_paths", "api_compat"],
 				"verified_at": "2026-11-25T10:00:00Z",
 				"verified_by": "mcp-agent",
@@ -1579,6 +1579,148 @@ func TestValidateV2_Evidence(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := schemas.ValidateV2("evidence.schema.json", []byte(tt.payload))
+			if tt.expectError {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestValidateV2_Units(t *testing.T) {
+	tests := []struct {
+		name        string
+		payload     string
+		expectError bool
+	}{
+		{
+			name: "valid v2 unit without original",
+			payload: `{
+				"schema_version": "v2",
+				"id": "auth",
+				"name": "Auth Unit",
+				"state": "Planned",
+				"evidence_profile": "full"
+			}`,
+			expectError: false,
+		},
+		{
+			name: "valid v2 unit with cli original",
+			payload: `{
+				"schema_version": "v2",
+				"id": "calc",
+				"name": "Calculator",
+				"wave": 0,
+				"state": "Recorded",
+				"evidence_profile": "full",
+				"original": {
+					"transport": "cli",
+					"cmd": ["python3", "calc.py"],
+					"cwd": "legacy/calc",
+					"env_allowlist": ["CALC_MODE"],
+					"allow_network": false,
+					"timeout_ms": 5000,
+					"recorded_at": "2026-12-26T12:00:00Z"
+				}
+			}`,
+			expectError: false,
+		},
+		{
+			name: "valid v2 unit with http original",
+			payload: `{
+				"schema_version": "v2",
+				"id": "users",
+				"name": "Users API",
+				"state": "Recorded",
+				"evidence_profile": "replay",
+				"original": {
+					"transport": "http",
+					"base_url": "http://127.0.0.1:8080/api",
+					"allow_network": false,
+					"recorded_at": "2026-12-26T12:00:00Z"
+				}
+			}`,
+			expectError: false,
+		},
+		{
+			name: "rejects v1 schema_version",
+			payload: `{
+				"schema_version": "v1",
+				"id": "auth",
+				"name": "Auth Unit",
+				"state": "Planned",
+				"evidence_profile": "full"
+			}`,
+			expectError: true,
+		},
+		{
+			name: "rejects cli original without cmd",
+			payload: `{
+				"schema_version": "v2",
+				"id": "calc",
+				"name": "Calculator",
+				"state": "Recorded",
+				"evidence_profile": "full",
+				"original": {
+					"transport": "cli"
+				}
+			}`,
+			expectError: true,
+		},
+		{
+			name: "rejects http original with cmd",
+			payload: `{
+				"schema_version": "v2",
+				"id": "users",
+				"name": "Users",
+				"state": "Recorded",
+				"evidence_profile": "full",
+				"original": {
+					"transport": "http",
+					"base_url": "http://127.0.0.1:8080",
+					"cmd": ["server"]
+				}
+			}`,
+			expectError: true,
+		},
+		{
+			name: "rejects env_allowlist with equals sign",
+			payload: `{
+				"schema_version": "v2",
+				"id": "calc",
+				"name": "Calculator",
+				"state": "Recorded",
+				"evidence_profile": "full",
+				"original": {
+					"transport": "cli",
+					"cmd": ["calc"],
+					"env_allowlist": ["TOKEN=secret"]
+				}
+			}`,
+			expectError: true,
+		},
+		{
+			name: "rejects additional property in original",
+			payload: `{
+				"schema_version": "v2",
+				"id": "calc",
+				"name": "Calculator",
+				"state": "Recorded",
+				"evidence_profile": "full",
+				"original": {
+					"transport": "cli",
+					"cmd": ["calc"],
+					"extra": true
+				}
+			}`,
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := schemas.ValidateV2("units.schema.json", []byte(tt.payload))
 			if tt.expectError {
 				assert.Error(t, err)
 			} else {

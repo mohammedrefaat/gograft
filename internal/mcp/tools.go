@@ -5,15 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -34,7 +33,10 @@ import (
 	"github.com/mohammedrefaat/gograft/internal/audit/rules"
 	"github.com/mohammedrefaat/gograft/internal/bridge"
 	"github.com/mohammedrefaat/gograft/internal/gate"
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
 	"github.com/mohammedrefaat/gograft/internal/recorder"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
+	"github.com/mohammedrefaat/gograft/internal/shadow"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
@@ -226,10 +228,17 @@ func GetToolDefinitions() []Tool {
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
-					"unit_id":  {Type: "string", Description: "Identifier of the migration unit."},
-					"function": {Type: "string", Description: "Function name to port (optional)."},
-					"force":    {Type: "boolean", Description: "Re-run completed pipeline steps."},
-					"dir":      {Type: "string", Description: "Path to workspace repository root."},
+					"unit_id":       {Type: "string", Description: "Identifier of the migration unit."},
+					"function":      {Type: "string", Description: "Function name to port (optional)."},
+					"force":         {Type: "boolean", Description: "Re-run completed pipeline steps."},
+					"dir":           {Type: "string", Description: "Path to workspace repository root."},
+					"target":        {Type: "string", Description: "Target executable or HTTP base URL of ported implementation."},
+					"original_cmd":  {Type: "string", Description: "Original CLI command to execute (overrides recorded unit.original)."},
+					"original_url":  {Type: "string", Description: "Original HTTP base URL to execute (overrides recorded unit.original)."},
+					"original_cwd":  {Type: "string", Description: "Working directory relative to workspace root for original command."},
+					"env_allow":     {Type: "array", Description: "Host env var names allowed through sandbox."},
+					"allow_network": {Type: "boolean", Description: "Allow network access when executing original and target."},
+					"mode":          {Type: "string", Description: "Comparator mode for replay/diff."},
 				},
 				Required: []string{"unit_id"},
 			},
@@ -876,11 +885,11 @@ func (s *Server) handleRunGate(ctx context.Context, args json.RawMessage) (*Tool
 		checks = append(checks, gate.CheckReplay, gate.CheckErrorPaths, gate.CheckAPICompat)
 	}
 
-	commitSHA, err := resolveCommitSHA(ctx, dir)
+	commitSHA, err := gitutil.ResolveCommitSHA(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := requireCleanTree(ctx, dir); err != nil {
+	if err := gitutil.RequireCleanTree(ctx, dir); err != nil {
 		return nil, err
 	}
 	runner := gate.New(gate.Config{
@@ -895,14 +904,14 @@ func (s *Server) handleRunGate(ctx context.Context, args json.RawMessage) (*Tool
 		return nil, fmt.Errorf("gate execution error: %w", err)
 	}
 
-	afterSHA, err := resolveCommitSHA(ctx, dir)
+	afterSHA, err := gitutil.ResolveCommitSHA(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
 	if afterSHA != commitSHA {
 		return nil, fmt.Errorf("HEAD changed during gate run")
 	}
-	if err := requireCleanTree(ctx, dir); err != nil {
+	if err := gitutil.RequireCleanTree(ctx, dir); err != nil {
 		return nil, err
 	}
 
@@ -932,7 +941,7 @@ func (s *Server) handleRunGate(ctx context.Context, args json.RawMessage) (*Tool
 			UnitID:          unit.ID,
 			CommitSHA:       commitSHA,
 			Profile:         profile,
-			ProfileVersion:  adapterkit.FullProfileVersionV110,
+			ProfileVersion:  adapterkit.CurrentProfileVersion,
 			ProfileChecks:   profileChecks,
 			VerifiedAt:      time.Now().UTC().Format(time.RFC3339),
 			VerifiedBy:      "mcp-agent",
@@ -998,11 +1007,11 @@ func (s *Server) handleMarkVerified(ctx context.Context, args json.RawMessage) (
 	targetSHA := input.CommitSHA
 	if targetSHA == "" {
 		var err error
-		targetSHA, err = resolveCommitSHA(ctx, dir)
+		targetSHA, err = gitutil.ResolveCommitSHA(ctx, dir)
 		if err != nil {
 			return nil, err
 		}
-		if err := requireCleanTree(ctx, dir); err != nil {
+		if err := gitutil.RequireCleanTree(ctx, dir); err != nil {
 			return nil, err
 		}
 	}
@@ -1137,35 +1146,6 @@ func (s *Server) handleHandoff(ctx context.Context, args json.RawMessage) (*Tool
 func sanitizeUnitID(unitID string) string {
 	r := strings.NewReplacer("/", "-", "\\", "-", ":", "-")
 	return r.Replace(unitID)
-}
-
-func resolveCommitSHA(ctx context.Context, dir string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD^{commit}")
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("resolve HEAD: %w", err)
-	}
-	sha := strings.TrimSpace(string(out))
-	if !regexp.MustCompile(`^[0-9a-fA-F]{40}$`).MatchString(sha) {
-		return "", fmt.Errorf("invalid commit SHA %q", sha)
-	}
-	return sha, nil
-}
-
-// Evidence tests committed source. Migration bookkeeping is excluded because
-// recording evidence and transitioning units necessarily updates that directory.
-func requireCleanTree(ctx context.Context, dir string) error {
-	cmd := exec.CommandContext(ctx, "git", "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).gograft")
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("check working tree: %w", err)
-	}
-	if len(bytes.TrimSpace(out)) != 0 {
-		return fmt.Errorf("working tree must be clean before saving or accepting gate evidence; commit source changes first")
-	}
-	return nil
 }
 
 func validatedProfile(unit *adapterkit.Unit, requested string) (adapterkit.EvidenceProfile, error) {
@@ -1448,10 +1428,17 @@ func (s *Server) handleBridge(ctx context.Context, args json.RawMessage) (*ToolC
 // 12. hotpath
 func (s *Server) handleHotpath(ctx context.Context, args json.RawMessage) (*ToolCallResult, error) {
 	var input struct {
-		UnitID   string `json:"unit_id"`
-		Function string `json:"function"`
-		Force    bool   `json:"force"`
-		Dir      string `json:"dir"`
+		UnitID       string   `json:"unit_id"`
+		Function     string   `json:"function"`
+		Force        bool     `json:"force"`
+		Dir          string   `json:"dir"`
+		Target       string   `json:"target"`
+		OriginalCmd  string   `json:"original_cmd"`
+		OriginalURL  string   `json:"original_url"`
+		OriginalCwd  string   `json:"original_cwd"`
+		EnvAllowlist []string `json:"env_allow"`
+		AllowNetwork bool     `json:"allow_network"`
+		Mode         string   `json:"mode"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
@@ -1463,18 +1450,32 @@ func (s *Server) handleHotpath(ctx context.Context, args json.RawMessage) (*Tool
 
 	uc := hotpath.New(nil)
 	out, err := uc.Run(ctx, hotpath.Input{
-		UnitID:   input.UnitID,
-		Function: input.Function,
-		Force:    input.Force,
-		Dir:      dir,
+		UnitID:       input.UnitID,
+		Function:     input.Function,
+		Force:        input.Force,
+		Dir:          dir,
+		Target:       input.Target,
+		OriginalCmd:  input.OriginalCmd,
+		OriginalURL:  input.OriginalURL,
+		OriginalCwd:  input.OriginalCwd,
+		EnvAllowlist: input.EnvAllowlist,
+		AllowNetwork: input.AllowNetwork,
+		Mode:         input.Mode,
 	})
-	if err != nil && out == nil {
-		return nil, fmt.Errorf("hotpath pipeline failed: %w", err)
+	if err != nil {
+		if out != nil {
+			data, _ := json.Marshal(out)
+			return &ToolCallResult{
+				IsError: true,
+				Content: []ContentItem{{Type: "text", Text: s.sanitizer.SanitizeString(fmt.Sprintf("hotpath pipeline failed: %v\n%s", err, string(data)))}},
+			}, nil
+		}
+		return nil, fmt.Errorf("hotpath pipeline failed: %s", s.sanitizer.SanitizeString(err.Error()))
 	}
 
 	data, _ := json.Marshal(out)
 	return &ToolCallResult{
-		Content: []ContentItem{{Type: "text", Text: string(data)}},
+		Content: []ContentItem{{Type: "text", Text: s.sanitizer.SanitizeString(string(data))}},
 	}, nil
 }
 
@@ -1485,6 +1486,7 @@ func (s *Server) handleFuzzBench(ctx context.Context, args json.RawMessage) (*To
 		Mode       string `json:"mode"`
 		Time       string `json:"time"`
 		Iterations int    `json:"iterations"`
+		Target     string `json:"target"`
 		Dir        string `json:"dir"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
@@ -1504,17 +1506,28 @@ func (s *Server) handleFuzzBench(ctx context.Context, args json.RawMessage) (*To
 		fuzzOut, err := fuzzUC.Run(ctx, fuzz.Input{
 			UnitID: input.UnitID,
 			Time:   fuzzDur,
+			Target: input.Target,
 			Dir:    dir,
 		})
+		if err != nil {
+			return &ToolCallResult{
+				IsError: true,
+				Content: []ContentItem{{Type: "text", Text: fmt.Sprintf("fuzzing failed: %v", err)}},
+			}, nil
+		}
 		status := "passed"
 		divergences := 0
 		summary := "Differential fuzz testing clean"
-		if err != nil || (fuzzOut != nil && !fuzzOut.Passed) {
-			status = "failed"
-			if fuzzOut != nil {
-				divergences = fuzzOut.DivergencesCount
+		isErr := false
+		if fuzzOut != nil {
+			divergences = fuzzOut.DivergencesCount
+			if fuzzOut.Summary != "" {
+				summary = fuzzOut.Summary
 			}
-			summary = "Differential fuzz testing found mismatches"
+			if !fuzzOut.Passed {
+				status = "failed"
+				isErr = true
+			}
 		}
 		res := map[string]any{
 			"unit_id":          input.UnitID,
@@ -1525,6 +1538,7 @@ func (s *Server) handleFuzzBench(ctx context.Context, args json.RawMessage) (*To
 		}
 		data, _ := json.Marshal(res)
 		return &ToolCallResult{
+			IsError: isErr,
 			Content: []ContentItem{{Type: "text", Text: string(data)}},
 		}, nil
 	} else if input.Mode == "bench" {
@@ -1536,20 +1550,17 @@ func (s *Server) handleFuzzBench(ctx context.Context, args json.RawMessage) (*To
 		benchOut, err := benchUC.Run(ctx, bench.Input{
 			UnitID:     input.UnitID,
 			Iterations: benchIter,
+			Target:     input.Target,
 			Dir:        dir,
 		})
-		speedup := 1.0
-		status := "passed"
-		summary := "Benchmarks completed"
-		if err == nil && benchOut != nil {
-			speedup = benchOut.SpeedupRatio
+		if err != nil || benchOut == nil {
+			return nil, fmt.Errorf("benchmark failed: %w", err)
 		}
 		res := map[string]any{
-			"unit_id":       input.UnitID,
-			"mode":          "bench",
-			"status":        status,
-			"speedup_ratio": speedup,
-			"summary":       summary,
+			"unit_id": input.UnitID,
+			"mode":    "bench",
+			"status":  "passed",
+			"summary": benchOut.Summary,
 		}
 		data, _ := json.Marshal(res)
 		return &ToolCallResult{
@@ -1566,45 +1577,250 @@ func (s *Server) handleShadowStatus(ctx context.Context, args json.RawMessage) (
 		UnitID string `json:"unit_id"`
 		Dir    string `json:"dir"`
 	}
-	_ = json.Unmarshal(args, &input)
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &input); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	if input.UnitID != "" && !isSafeShadowUnitID(input.UnitID) {
+		return nil, fmt.Errorf("FORBIDDEN: invalid unit_id %q", input.UnitID)
+	}
 	dir := resolveWorkspaceDir(input.Dir)
 
 	store := state.NewStore(dir)
-	units, _ := store.ListUnits()
+	units, err := store.ListUnits()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list units: %w", err)
+	}
 
-	type unitShadowInfo struct {
-		UnitID          string `json:"unit_id"`
-		Status          string `json:"status"`
-		RequestsCount   int    `json:"requests_count"`
+	red := redactor.New()
+
+	type shadowMismatchSummary struct {
+		ReportID        string `json:"report_id,omitempty"`
+		CaseID          string `json:"case_id,omitempty"`
+		Status          string `json:"status,omitempty"`
+		Summary         string `json:"summary,omitempty"`
+		CreatedAt       string `json:"created_at,omitempty"`
 		MismatchesCount int    `json:"mismatches_count"`
 	}
-	var shadowUnits []unitShadowInfo
-	active := false
+
+	const maxRecentMismatches = 5
+	const maxSummaryRunes = 200
+	truncateRunes := func(val string, limit int) string {
+		r := []rune(val)
+		if len(r) <= limit {
+			return val
+		}
+		return string(r[:limit]) + "..."
+	}
+	redactAndSanitize := func(val string) (string, error) {
+		if val == "" {
+			return "", nil
+		}
+		redVal, _, err := red.RedactString(val)
+		if err != nil {
+			return "", err
+		}
+		return s.sanitizer.SanitizeString(truncateRunes(redVal, maxSummaryRunes)), nil
+	}
+
+	mismatchesByUnit := make(map[string]int)
+	recentByUnit := make(map[string][]shadowMismatchSummary)
+	shadowLogPath := filepath.Join(dir, filepath.FromSlash(shadow.DefaultReportsPath))
+	shadowLogPresent := false
+	shadowLogStatus := "not yet generated"
+
+	logFile, err := os.Open(shadowLogPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("failed to read shadow mismatch log %s: %w", shadow.DefaultReportsPath, err)
+		}
+	} else {
+		shadowLogPresent = true
+		shadowLogStatus = "present"
+		func() {
+			defer logFile.Close()
+			scanner := bufio.NewScanner(logFile)
+			scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+			lineNum := 0
+			for scanner.Scan() {
+				lineNum++
+				line := strings.TrimSpace(scanner.Text())
+				if line == "" {
+					continue
+				}
+				var rec shadow.MismatchRecord
+				if uErr := json.Unmarshal([]byte(line), &rec); uErr != nil {
+					err = fmt.Errorf("malformed shadow mismatch log at line %d: %w", lineNum, uErr)
+					return
+				}
+				unitKey := rec.UnitID
+				if unitKey == "" {
+					unitKey = "global"
+				}
+				mismatchesByUnit[unitKey]++
+				if (input.UnitID == "" || unitKey == input.UnitID) && len(recentByUnit[unitKey]) < maxRecentMismatches {
+					repID, rErr := redactAndSanitize(rec.ReportID)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch report_id: %w", rErr)
+						return
+					}
+					caseID, rErr := redactAndSanitize(rec.CaseID)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch case_id: %w", rErr)
+						return
+					}
+					statusStr, rErr := redactAndSanitize(rec.Status)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch status: %w", rErr)
+						return
+					}
+					summaryStr, rErr := redactAndSanitize(rec.Summary)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch summary: %w", rErr)
+						return
+					}
+					createdAt, rErr := redactAndSanitize(rec.CreatedAt)
+					if rErr != nil {
+						err = fmt.Errorf("failed to redact shadow mismatch created_at: %w", rErr)
+						return
+					}
+					recentByUnit[unitKey] = append(recentByUnit[unitKey], shadowMismatchSummary{
+						ReportID:        repID,
+						CaseID:          caseID,
+						Status:          statusStr,
+						Summary:         summaryStr,
+						CreatedAt:       createdAt,
+						MismatchesCount: len(rec.Mismatches),
+					})
+				}
+			}
+			if scanErr := scanner.Err(); scanErr != nil {
+				err = fmt.Errorf("failed to scan shadow mismatch log %s: %w", shadow.DefaultReportsPath, scanErr)
+			}
+		}()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	unitByID := make(map[string]*adapterkit.Unit, len(units))
+	unitIDSet := make(map[string]struct{}, len(units)+len(mismatchesByUnit))
 	for _, u := range units {
 		if input.UnitID != "" && u.ID != input.UnitID {
 			continue
 		}
+		unitByID[u.ID] = u
+		unitIDSet[u.ID] = struct{}{}
+	}
+	for uid := range mismatchesByUnit {
+		if input.UnitID != "" && uid != input.UnitID {
+			continue
+		}
+		unitIDSet[uid] = struct{}{}
+	}
+
+	orderedIDs := make([]string, 0, len(unitIDSet))
+	for uid := range unitIDSet {
+		orderedIDs = append(orderedIDs, uid)
+	}
+	sort.Strings(orderedIDs)
+
+	type localShadowState struct {
+		Active          bool  `json:"active"`
+		RequestsTotal   int64 `json:"requests_total"`
+		Shadowed        int64 `json:"requests_shadowed"`
+		OverflowDropped int64 `json:"overflow_dropped"`
+		Mismatches      int64 `json:"mismatches_count"`
+	}
+
+	type unitShadowInfo struct {
+		UnitID           string                  `json:"unit_id"`
+		Status           string                  `json:"status"`
+		MetricsPresent   bool                    `json:"metrics_present"`
+		RequestsCount    int                     `json:"requests_count"`
+		ShadowedCount    int                     `json:"shadowed_count,omitempty"`
+		OverflowDropped  int                     `json:"overflow_dropped,omitempty"`
+		MismatchesCount  int                     `json:"mismatches_count"`
+		RecentMismatches []shadowMismatchSummary `json:"recent_mismatches,omitempty"`
+	}
+
+	localDir := filepath.Join(dir, ".gograft", "local")
+	shadowUnits := make([]unitShadowInfo, 0, len(orderedIDs))
+	active := false
+	totalMismatches := 0
+
+	for _, uid := range orderedIDs {
 		status := "inactive"
-		if u.State == adapterkit.StateShadow {
+		if u := unitByID[uid]; u != nil && u.State == adapterkit.StateShadow {
 			status = "active"
 			active = true
 		}
-		shadowUnits = append(shadowUnits, unitShadowInfo{
-			UnitID:          u.ID,
-			Status:          status,
-			RequestsCount:   0,
-			MismatchesCount: 0,
-		})
+
+		info := unitShadowInfo{
+			UnitID:           s.sanitizer.SanitizeString(uid),
+			Status:           status,
+			MismatchesCount:  mismatchesByUnit[uid],
+			RecentMismatches: recentByUnit[uid],
+		}
+
+		if isSafeShadowUnitID(uid) {
+			candidate := filepath.Join(localDir, filepath.FromSlash(uid)+".shadow.json")
+			if rel, relErr := filepath.Rel(localDir, candidate); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				stateBytes, sErr := os.ReadFile(candidate)
+				if sErr == nil {
+					var st localShadowState
+					if uErr := json.Unmarshal(stateBytes, &st); uErr != nil {
+						return nil, fmt.Errorf("malformed shadow state for unit %q: %w", uid, uErr)
+					}
+					info.MetricsPresent = true
+					info.RequestsCount = int(st.RequestsTotal)
+					info.ShadowedCount = int(st.Shadowed)
+					info.OverflowDropped = int(st.OverflowDropped)
+					if st.Active {
+						info.Status = "active"
+						active = true
+					}
+					if int(st.Mismatches) > info.MismatchesCount {
+						info.MismatchesCount = int(st.Mismatches)
+					}
+				} else if !errors.Is(sErr, os.ErrNotExist) {
+					return nil, fmt.Errorf("failed to read shadow state for unit %q: %w", uid, sErr)
+				}
+			}
+		}
+
+		totalMismatches += info.MismatchesCount
+		shadowUnits = append(shadowUnits, info)
 	}
 
 	res := map[string]any{
-		"shadow_active": active,
-		"units":         shadowUnits,
+		"shadow_active":          active,
+		"shadow_log_present":     shadowLogPresent,
+		"shadow_log_status":      shadowLogStatus,
+		"shadow_log_path":        shadow.DefaultReportsPath,
+		"total_mismatches_count": totalMismatches,
+		"units":                  shadowUnits,
 	}
-	data, _ := json.Marshal(res)
+	data, err := json.Marshal(res)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode shadow status: %w", err)
+	}
+	redacted, _, err := red.RedactJSON(data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to redact shadow status: %w", err)
+	}
 	return &ToolCallResult{
-		Content: []ContentItem{{Type: "text", Text: string(data)}},
+		Content: []ContentItem{{Type: "text", Text: s.sanitizer.WrapUntrusted(string(redacted))}},
 	}, nil
+}
+
+func isSafeShadowUnitID(unitID string) bool {
+	if unitID == "" || strings.ContainsRune(unitID, 0) || filepath.IsAbs(unitID) {
+		return false
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(unitID))
+	return cleaned != "." && cleaned != ".." && !strings.HasPrefix(cleaned, ".."+string(os.PathSeparator))
 }
 
 // 15. audit_code (read-only, sanitized)

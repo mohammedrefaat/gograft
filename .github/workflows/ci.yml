@@ -204,6 +204,9 @@ jobs:
           TMPDIR=$(mktemp -d)
           cp -r testdata/dogfood_service/. "$TMPDIR/"
           go run ./cmd/gograft modernize "$TMPDIR"
+          git -C "$TMPDIR" init
+          git -C "$TMPDIR" add -- . ':(exclude).gograft'
+          git -C "$TMPDIR" -c user.name="gograft-ci" -c user.email="ci@gograft.local" commit -m "init dogfood fixture"
           mkdir -p "$TMPDIR/.gograft/cases/pkg"
           cat <<'EOF' > "$TMPDIR/.gograft/cases/pkg/currency.jsonl"
           {"schema_version":"v1alpha1","case_id":"case-curr-0001","unit_id":"pkg/currency","kind":"happy","source_revision":"v1.0.0","runtime":"go","captured_at":"2026-01-01T00:00:00Z","input":{},"expected_output":{"exit_code":0}}

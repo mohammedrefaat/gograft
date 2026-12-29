@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -31,7 +32,10 @@ func runSetup(global *GlobalFlags, args []string, stdout, stderr io.Writer) erro
 	jsonFlag := fs.Bool("json", false, "Output results as structured JSON")
 
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	opts := setup.Options{

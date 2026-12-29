@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mohammedrefaat/gograft/internal/frontdoor"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
@@ -65,6 +66,14 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		}, ErrLiftBlocked
 	}
 
+	// Fail closed: lift must never skip verification re-run when ReplayRunner is absent (F8 / ADR-010).
+	if e.opts.ReplayRunner == nil {
+		return &Result{
+			Success:  false,
+			Blockers: []string{"verification re-run requires a replay runner; refusing to lift without re-running verification"},
+		}, ErrLiftBlocked
+	}
+
 	// Step 2: Create isolated temporary copy of the project
 	tempDir, err := os.MkdirTemp("", "gograft-lift-*")
 	if err != nil {
@@ -81,14 +90,12 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 	}
 
 	// Step 3: Re-run verification profile in the copy
-	if e.opts.ReplayRunner != nil {
-		if err := e.opts.ReplayRunner(ctx, tempDir, targetUnits); err != nil {
-			return &Result{
-				Success:       false,
-				Blockers:      []string{fmt.Sprintf("verification profile re-run failed in copy: %v", err)},
-				CopyDirectory: tempDir,
-			}, ErrLiftBlocked
-		}
+	if err := e.opts.ReplayRunner(ctx, tempDir, targetUnits); err != nil {
+		return &Result{
+			Success:       false,
+			Blockers:      []string{redactBlocker("verification profile re-run failed in copy", err.Error())},
+			CopyDirectory: tempDir,
+		}, ErrLiftBlocked
 	}
 
 	// Step 4: Remove front door bridges and original application files in the copy
@@ -106,7 +113,7 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 			if err != nil {
 				return &Result{
 					Success:       false,
-					Blockers:      []string{fmt.Sprintf("build failed in copy: %s: %v", out, err)},
+					Blockers:      []string{redactBlocker("build failed in copy", fmt.Sprintf("%s: %v", out, err))},
 					CopyDirectory: tempDir,
 				}, ErrLiftBlocked
 			}
@@ -117,7 +124,7 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 			if err != nil {
 				return &Result{
 					Success:       false,
-					Blockers:      []string{fmt.Sprintf("build failed in copy: %s: %v", string(out), err)},
+					Blockers:      []string{redactBlocker("build failed in copy", fmt.Sprintf("%s: %v", string(out), err))},
 					CopyDirectory: tempDir,
 				}, ErrLiftBlocked
 			}
@@ -234,7 +241,9 @@ func (e *Engine) preflightChecks(ctx context.Context, wsRoot string, store *stat
 		}
 
 		if !validEvidenceFound {
-			if commitSHA != "" {
+			if commitSHA != "" && len(evidenceIssues) > 0 {
+				blockers = append(blockers, fmt.Sprintf("unit %s is missing valid evidence for commit %s (profile %s): %s", unit.ID, commitSHA, profile, strings.Join(evidenceIssues, "; ")))
+			} else if commitSHA != "" {
 				blockers = append(blockers, fmt.Sprintf("unit %s is missing valid evidence for commit %s (profile %s)", unit.ID, commitSHA, profile))
 			} else if len(evidenceIssues) > 0 {
 				blockers = append(blockers, fmt.Sprintf("unit %s evidence unsatisfied: %s", unit.ID, strings.Join(evidenceIssues, "; ")))
@@ -368,6 +377,17 @@ func isEvidenceValidForProfile(ev *adapterkit.Evidence, profile adapterkit.Evide
 		checksMap[strings.ToLower(c.Name)] = c.Status
 	}
 
+	// Fail-closed: reject evidence produced under older schema or profile definitions for all profiles (ADR-008, ADR-010).
+	if ev.SchemaVersion != adapterkit.SchemaVersionV2 {
+		return false, fmt.Sprintf("stale evidence schema_version %q (expected %q); re-run gate", ev.SchemaVersion, adapterkit.SchemaVersionV2)
+	}
+	if ev.ProfileVersion != adapterkit.CurrentProfileVersion {
+		return false, fmt.Sprintf("stale or missing profile_version %q (expected %q); re-run gate", ev.ProfileVersion, adapterkit.CurrentProfileVersion)
+	}
+	if len(ev.ProfileChecks) == 0 {
+		return false, "missing profile_checks in v2 evidence; re-run gate"
+	}
+
 	switch profile {
 	case adapterkit.ProfileReplay:
 		status, ok := checksMap["replay"]
@@ -375,15 +395,6 @@ func isEvidenceValidForProfile(ev *adapterkit.Evidence, profile adapterkit.Evide
 			return false, "profile 'replay' requires check 'replay' with pass status"
 		}
 	case adapterkit.ProfileFull:
-		if ev.SchemaVersion != adapterkit.SchemaVersionV2 {
-			return false, fmt.Sprintf("stale evidence schema_version %q (expected %q); re-run gate", ev.SchemaVersion, adapterkit.SchemaVersionV2)
-		}
-		if ev.ProfileVersion != adapterkit.FullProfileVersionV110 {
-			return false, fmt.Sprintf("stale or missing profile_version %q (expected %q); re-run gate", ev.ProfileVersion, adapterkit.FullProfileVersionV110)
-		}
-		if len(ev.ProfileChecks) == 0 {
-			return false, "missing profile_checks in v2 evidence; re-run gate"
-		}
 
 		requiredChecks := []string{"build", "format", "vet", "staticcheck", "race", "replay", "error_paths", "api_compat"}
 		declaredChecks := make(map[string]bool, len(ev.ProfileChecks))
@@ -426,6 +437,15 @@ func isEvidenceValidForProfile(ev *adapterkit.Evidence, profile adapterkit.Evide
 	}
 
 	return true, ""
+}
+
+// redactBlocker applies fail-closed redaction to a blocker detail string.
+func redactBlocker(prefix, detail string) string {
+	redacted, err := redactor.RedactString(detail)
+	if err != nil {
+		return fmt.Sprintf("%s (redaction failed: %v)", prefix, err)
+	}
+	return fmt.Sprintf("%s: %s", prefix, redacted)
 }
 
 // detectGitCommitSHA runs git rev-parse HEAD in the given directory.

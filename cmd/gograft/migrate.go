@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,7 +19,10 @@ func runMigrate(global *GlobalFlags, args []string, stdout, stderr io.Writer) er
 
 	orderedArgs := reorderArgs(fs, args)
 	if err := fs.Parse(orderedArgs); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	targetDir := *dirPath

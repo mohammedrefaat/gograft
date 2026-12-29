@@ -324,6 +324,10 @@ func TestV1ConstantsAndSchemas(t *testing.T) {
 	assert.Equal(t, "v1", adapterkit.SchemaVersionV1)
 	assert.Equal(t, "v1alpha1", adapterkit.SchemaVersionV1Alpha1)
 	assert.Equal(t, "v1", adapterkit.DefaultSchemaVersion)
+	assert.Equal(t, "1.1.0", adapterkit.FullProfileVersionV110)
+	assert.Equal(t, "1.2.0", adapterkit.ProfileVersionV120)
+	assert.Equal(t, adapterkit.ProfileVersionV120, adapterkit.CurrentProfileVersion)
+	assert.NotEqual(t, adapterkit.FullProfileVersionV110, adapterkit.CurrentProfileVersion)
 
 	// Check stable v1 schema IDs
 	assert.Contains(t, adapterkit.SchemaIDManifestV1, "/v1/manifest.schema.json")
@@ -340,4 +344,281 @@ func TestV1ConstantsAndSchemas(t *testing.T) {
 	assert.Contains(t, adapterkit.SchemaIDCasesV1Alpha1, "/v1alpha1/cases.schema.json")
 	assert.Contains(t, adapterkit.SchemaIDReportsV1Alpha1, "/v1alpha1/reports.schema.json")
 	assert.Contains(t, adapterkit.SchemaIDEvidenceV1Alpha1, "/v1alpha1/evidence.schema.json")
+}
+
+func TestOriginalSpec_Validate(t *testing.T) {
+	tests := []struct {
+		name        string
+		spec        *adapterkit.OriginalSpec
+		expectError bool
+		errContains string
+	}{
+		{
+			name: "valid cli spec",
+			spec: &adapterkit.OriginalSpec{
+				Transport:    adapterkit.OriginalTransportCLI,
+				Cmd:          []string{"python3", "app.py", "--mode", "fast"},
+				Cwd:          "legacy/py",
+				EnvAllowlist: []string{"API_KEY", "LOG_LEVEL"},
+				AllowNetwork: false,
+				TimeoutMS:    5000,
+				RecordedAt:   "2026-12-26T12:00:00Z",
+			},
+		},
+		{
+			name: "valid http spec",
+			spec: &adapterkit.OriginalSpec{
+				Transport:  adapterkit.OriginalTransportHTTP,
+				BaseURL:    "http://127.0.0.1:8080/api",
+				RecordedAt: "2026-12-26T12:00:00Z",
+			},
+		},
+		{
+			name: "valid https spec",
+			spec: &adapterkit.OriginalSpec{
+				Transport:    adapterkit.OriginalTransportHTTP,
+				BaseURL:      "https://localhost:8443",
+				AllowNetwork: false,
+			},
+		},
+		{
+			name:        "nil spec rejected",
+			spec:        nil,
+			expectError: true,
+			errContains: "nil",
+		},
+		{
+			name: "unknown transport rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransport("grpc"),
+			},
+			expectError: true,
+			errContains: "transport",
+		},
+		{
+			name: "cli missing cmd rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+			},
+			expectError: true,
+			errContains: "non-empty cmd",
+		},
+		{
+			name: "cli empty argv[0] rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+				Cmd:       []string{"  ", "arg"},
+			},
+			expectError: true,
+			errContains: "non-empty cmd",
+		},
+		{
+			name: "cli shell wrapper sh -c rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+				Cmd:       []string{"/bin/sh", "-c", "echo hi"},
+			},
+			expectError: true,
+			errContains: "shell wrapper",
+		},
+		{
+			name: "cli shell wrapper cmd /c rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+				Cmd:       []string{"cmd.exe", "/C", "echo hi"},
+			},
+			expectError: true,
+			errContains: "shell wrapper",
+		},
+		{
+			name: "cli with base_url rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+				Cmd:       []string{"app"},
+				BaseURL:   "http://127.0.0.1:8080",
+			},
+			expectError: true,
+			errContains: "base_url",
+		},
+		{
+			name: "http missing base_url rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportHTTP,
+			},
+			expectError: true,
+			errContains: "base_url",
+		},
+		{
+			name: "http with cmd rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportHTTP,
+				BaseURL:   "http://127.0.0.1:8080",
+				Cmd:       []string{"app"},
+			},
+			expectError: true,
+			errContains: "must not set cmd",
+		},
+		{
+			name: "http non-http scheme rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportHTTP,
+				BaseURL:   "ftp://127.0.0.1:21",
+			},
+			expectError: true,
+			errContains: "scheme",
+		},
+		{
+			name: "http missing host rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportHTTP,
+				BaseURL:   "http:///path",
+			},
+			expectError: true,
+			errContains: "host",
+		},
+		{
+			name: "http userinfo rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportHTTP,
+				BaseURL:   "http://user:pass@127.0.0.1:8080",
+			},
+			expectError: true,
+			errContains: "userinfo",
+		},
+		{
+			name: "http query string rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportHTTP,
+				BaseURL:   "http://127.0.0.1:8080/api?token=abc",
+			},
+			expectError: true,
+			errContains: "query",
+		},
+		{
+			name: "http bare query mark rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportHTTP,
+				BaseURL:   "http://127.0.0.1:8080/api?",
+			},
+			expectError: true,
+			errContains: "query",
+		},
+		{
+			name: "http fragment rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportHTTP,
+				BaseURL:   "http://127.0.0.1:8080/api#section",
+			},
+			expectError: true,
+			errContains: "fragment",
+		},
+		{
+			name: "cwd traversal .. rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+				Cmd:       []string{"app"},
+				Cwd:       "../outside",
+			},
+			expectError: true,
+			errContains: "escape",
+		},
+		{
+			name: "cwd nested traversal rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+				Cmd:       []string{"app"},
+				Cwd:       "sub/../../outside",
+			},
+			expectError: true,
+			errContains: "escape",
+		},
+		{
+			name: "cwd absolute posix path rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+				Cmd:       []string{"app"},
+				Cwd:       "/etc",
+			},
+			expectError: true,
+			errContains: "relative",
+		},
+		{
+			name: "cwd absolute windows drive rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+				Cmd:       []string{"app"},
+				Cwd:       `C:\Windows`,
+			},
+			expectError: true,
+			errContains: "relative",
+		},
+		{
+			name: "env_allowlist containing equals rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport:    adapterkit.OriginalTransportCLI,
+				Cmd:          []string{"app"},
+				EnvAllowlist: []string{"SECRET=value"},
+			},
+			expectError: true,
+			errContains: "=",
+		},
+		{
+			name: "env_allowlist empty entry rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport:    adapterkit.OriginalTransportCLI,
+				Cmd:          []string{"app"},
+				EnvAllowlist: []string{"GOOD_VAR", "  "},
+			},
+			expectError: true,
+			errContains: "empty",
+		},
+		{
+			name: "negative timeout_ms rejected",
+			spec: &adapterkit.OriginalSpec{
+				Transport: adapterkit.OriginalTransportCLI,
+				Cmd:       []string{"app"},
+				TimeoutMS: -1,
+			},
+			expectError: true,
+			errContains: "timeout_ms",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.spec.Validate()
+			if tt.expectError {
+				require.Error(t, err)
+				if tt.errContains != "" {
+					assert.Contains(t, err.Error(), tt.errContains)
+				}
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestUnit_OriginalJSONRoundtrip(t *testing.T) {
+	u := adapterkit.Unit{
+		SchemaVersion:   adapterkit.SchemaVersionV2,
+		ID:              "calc",
+		Name:            "Calculator",
+		State:           adapterkit.StateRecorded,
+		EvidenceProfile: adapterkit.ProfileFull,
+		Original: &adapterkit.OriginalSpec{
+			Transport:    adapterkit.OriginalTransportCLI,
+			Cmd:          []string{"python3", "calc.py"},
+			Cwd:          "legacy",
+			EnvAllowlist: []string{"CALC_MODE"},
+			TimeoutMS:    3000,
+			RecordedAt:   "2026-12-26T12:00:00Z",
+		},
+	}
+	data, err := json.Marshal(u)
+	require.NoError(t, err)
+
+	var decoded adapterkit.Unit
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.Equal(t, u, decoded)
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"syscall"
@@ -100,8 +101,8 @@ func (r *execRunner) runPlatform(ctx context.Context, cfg Config, workingDir str
 		IsolationWarn: BestEffortWarning,
 	}
 
-	// Prominent warning to stderr for best-effort isolation on Windows
-	_, _ = io.WriteString(stderrWriter, BestEffortWarning+"\n")
+	// Emit best-effort warning to host diagnostics without polluting captured child stderr.
+	_, _ = fmt.Fprintln(os.Stderr, BestEffortWarning)
 
 	env := r.buildEnv(cfg, true)
 

@@ -2,12 +2,10 @@ package gate
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,6 +15,7 @@ import (
 	httpadapter "github.com/mohammedrefaat/gograft/adapters/application/http"
 	"github.com/mohammedrefaat/gograft/internal/gate"
 	"github.com/mohammedrefaat/gograft/internal/gate/scorecard"
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
@@ -83,7 +82,7 @@ func (p *DefaultGatePort) RunGate(ctx context.Context, cfg gate.Config) (*gate.G
 	if _, ok := cfg.Executors[gate.CheckReplay]; !ok {
 		cfg.Executors[gate.CheckReplay] = func(checkCtx context.Context, _ string, _ []string) (string, []string, bool, error) {
 			if len(cases) == 0 {
-				return "replay check passed (no test cases recorded)", nil, true, nil
+				return "replay check failed: no test cases recorded", []string{"no test cases recorded"}, false, nil
 			}
 			if driver == nil {
 				return "replay check failed: missing target replay driver", []string{"missing target replay driver"}, false, nil
@@ -218,13 +217,5 @@ func (p *DefaultGatePort) SaveEvidence(ctx context.Context, dir string, ev *adap
 
 // GetCurrentCommitSHA retrieves the current Git HEAD commit SHA.
 func (p *DefaultGatePort) GetCurrentCommitSHA(ctx context.Context, dir string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
-	cmd.Dir = dir
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return "", err
-	}
-	sha := strings.TrimSpace(out.String())
-	return sha, nil
+	return gitutil.ResolveCommitSHA(ctx, dir)
 }

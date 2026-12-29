@@ -322,3 +322,59 @@ func TestMigrateWorkspace_InvalidJSONFileFails(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to migrate manifest.json")
 }
+
+func TestMigrateWorkspace_V2UnitsValidatedNotRejected(t *testing.T) {
+	workspaceDir := setupV1Alpha1Workspace(t)
+	dotDir := filepath.Join(workspaceDir, ".gograft")
+
+	// Write a valid v2 unit with original spec
+	v2Unit := `{
+  "schema_version": "v2",
+  "id": "calc",
+  "name": "Calculator",
+  "wave": 0,
+  "state": "Recorded",
+  "evidence_profile": "full",
+  "original": {
+    "transport": "cli",
+    "cmd": ["python3", "calc.py"],
+    "env_allowlist": ["CALC_MODE"],
+    "allow_network": false,
+    "timeout_ms": 5000,
+    "recorded_at": "2026-12-26T12:00:00Z"
+  }
+}`
+	calcPath := filepath.Join(dotDir, "units", "calc.json")
+	require.NoError(t, os.WriteFile(calcPath, []byte(v2Unit), 0644))
+
+	res, err := migrate.MigrateWorkspace(workspaceDir)
+	require.NoError(t, err)
+	// calc.json is counted in UnitsTotal but NOT modified/downgraded
+	assert.Equal(t, 3, res.UnitsTotal)
+	assert.Equal(t, 2, res.UnitsUpgraded)
+
+	after, err := os.ReadFile(calcPath)
+	require.NoError(t, err)
+	assert.Equal(t, v2Unit, string(after))
+}
+
+func TestMigrateWorkspace_InvalidV2UnitFailsValidation(t *testing.T) {
+	workspaceDir := setupV1Alpha1Workspace(t)
+	dotDir := filepath.Join(workspaceDir, ".gograft")
+
+	invalidV2Unit := `{
+  "schema_version": "v2",
+  "id": "bad",
+  "name": "Bad Unit",
+  "state": "Recorded",
+  "evidence_profile": "full",
+  "original": {
+    "transport": "cli"
+  }
+}`
+	require.NoError(t, os.WriteFile(filepath.Join(dotDir, "units", "bad.json"), []byte(invalidV2Unit), 0644))
+
+	_, err := migrate.MigrateWorkspace(workspaceDir)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "validation failed for existing v2 file")
+}

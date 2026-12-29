@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	cliadapter "github.com/mohammedrefaat/gograft/adapters/application/cli"
 	httpadapter "github.com/mohammedrefaat/gograft/adapters/application/http"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/replay"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
@@ -37,12 +39,15 @@ func runReplay(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 
 	dirPath := fs.String("dir", ".", "Path to workspace repository root")
 
-	if err := fs.Parse(args); err != nil {
-		return err
+	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	if *unitID == "" {
-		return fmt.Errorf("flag --unit (-u) is required")
+		return exitErrorf(ExitCodeUsage, "flag --unit (-u) is required")
 	}
 
 	absPath, err := filepath.Abs(*dirPath)
@@ -100,25 +105,50 @@ func runReplay(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 		return fmt.Errorf("replay execution error: %w", err)
 	}
 
-	// Persist report under .gograft/reports/
+	// Persist redacted report under .gograft/reports/ (fail closed on redaction error)
 	reportJSON, err := report.ToJSON()
-	if err == nil {
-		reportFile := filepath.Join(store.ReportsDir(), fmt.Sprintf("rep-%s-replay.json", *unitID))
-		_ = os.WriteFile(reportFile, reportJSON, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to serialize replay report: %w", err)
+	}
+	reportFile := filepath.Join(store.ReportsDir(), fmt.Sprintf("rep-%s-replay.json", *unitID))
+	if err := redactor.WriteRedactedJSONFile(reportFile, reportJSON, 0644); err != nil {
+		return fmt.Errorf("failed to write redacted replay report: %w", err)
 	}
 
-	// Output report to stdout
-	fmt.Fprintln(stdout, report.ToMarkdown())
+	// Output redacted report to stdout
+	if err := redactor.WriteRedactedString(stdout, report.ToMarkdown()+"\n"); err != nil {
+		return fmt.Errorf("failed to redact replay output: %w", err)
+	}
 
 	if report.FailedCases > 0 {
+		red := redactor.New()
 		var details strings.Builder
 		for _, res := range report.Results {
 			if !res.Passed {
 				for _, m := range res.Mismatches {
-					details.WriteString(fmt.Sprintf("\n  [%s] path=%s: exp=%v act=%v (%s)", res.CaseID, m.Path, m.Expected, m.Actual, m.Message))
+					redMismatch, _, err := red.RedactValue(map[string]any{
+						"path":     m.Path,
+						"expected": m.Expected,
+						"actual":   m.Actual,
+					}, "")
+					if err != nil {
+						return fmt.Errorf("replay verification failed: %d/%d cases mismatched (redaction failed: %w)", report.FailedCases, report.TotalCases, err)
+					}
+					rm := redMismatch.(map[string]any)
+					expStr := fmt.Sprintf("%v", rm["expected"])
+					actStr := fmt.Sprintf("%v", rm["actual"])
+					msgStr, _, err := red.RedactString(m.Message)
+					if err != nil {
+						return fmt.Errorf("replay verification failed: %d/%d cases mismatched (redaction failed: %w)", report.FailedCases, report.TotalCases, err)
+					}
+					details.WriteString(fmt.Sprintf("\n  [%s] path=%s: exp=%s act=%s (%s)", res.CaseID, m.Path, expStr, actStr, msgStr))
 				}
 				if res.Error != "" {
-					details.WriteString(fmt.Sprintf("\n  [%s] error: %s", res.CaseID, res.Error))
+					errStr, _, err := red.RedactString(res.Error)
+					if err != nil {
+						return fmt.Errorf("replay verification failed: %d/%d cases mismatched (redaction failed: %w)", report.FailedCases, report.TotalCases, err)
+					}
+					details.WriteString(fmt.Sprintf("\n  [%s] error: %s", res.CaseID, errStr))
 				}
 			}
 		}
@@ -131,7 +161,7 @@ func runReplay(global *GlobalFlags, args []string, stdout, stderr io.Writer) err
 
 func buildTargetReplayDriver(target string) (adapterkit.Replay, error) {
 	if target == "" {
-		return nil, fmt.Errorf("target ported implementation must be specified with --target")
+		return nil, exitErrorf(ExitCodeUsage, "target ported implementation must be specified with --target")
 	}
 
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {

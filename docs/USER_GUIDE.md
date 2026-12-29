@@ -134,7 +134,7 @@ go install ./cmd/gograft
 
 # Verify the CLI installation
 gograft version
-# Output: gograft 0.1.0 (profile: full, jobs: 8)
+# Output: gograft 0.2.2 (profile: full, jobs: 8)
 ```
 
 Alternatively, build a standalone binary locally:
@@ -210,8 +210,11 @@ Units within the same wave can be ported simultaneously in parallel lanes.
 ### Evidence Profiles (`replay` vs. `full`)
 
 `gograft` supports two verification profiles:
-- **`replay` Profile:** Requires 100% pass rate on all recorded and fuzzed behavioral fixtures (`replay`).
-- **`full` Profile (Default, `profile_version: "1.1.0"`):** Enforces behavioral replay **plus** the complete quality gate, recorded under evidence schema `v2` (`profile_version: "1.1.0"`). Units already `Verified` under an older `full` profile definition must re-run `gograft gate` before `promote`.
+- **`replay` Profile (`profile_version: "1.2.0"`):** Requires 100% pass rate on all recorded behavioral fixtures (`replay`), recorded under evidence schema `v2` (`profile_version: "1.2.0"`, non-empty `profile_checks`).
+- **`full` Profile (Default, `profile_version: "1.2.0"`):** Enforces behavioral replay **plus** the complete quality gate, recorded under evidence schema `v2` (`profile_version: "1.2.0"`). Both `replay` and `full` enforce `profile_version: "1.2.0"` in `mark_verified`, `promote`, and `lift`.
+
+> [!WARNING]
+> **Re-verification required after upgrading to `v0.2.2`:** All CLI units already at `Verified`, `Shadow`, `Approved`, or `Cutover` under pre-`"1.2.0"` evidence MUST re-run `gograft gate` (or `gograft verify`) before `promote` or `lift`. Any pre-fix unit carrying `metadata.kind = "hotpath"` produced by `gograft go` must be treated as unverified, reset, and re-verified.
 
 | Check | `AllChecks()` (Default Gate) | `replay` Profile | `full` Profile (`FullProfileChecks()`) |
 | :--- | :---: | :---: | :---: |
@@ -395,7 +398,7 @@ gograft replay --unit <unit-id> --target <binary-or-url> [--jobs <N>] [--mode <c
 - `--unit, -u <string>`: Unit ID to replay (*required*).
 - `--target, -t <string>`: Path to ported Go executable or base URL of running Go service (*required*).
 - `--jobs, -j <int>`: Number of parallel worker goroutines (Default: `runtime.NumCPU()`).
-- `--mode, -m <string>`: Comparator mode: `exact`, `structural_json`, `numeric_tolerance`, `http_contract`, `regex`.
+- `--mode, -m <string>`: Comparator mode: `exact`, `structural_json`, `numeric_tolerance`, `http_contract`, `regex`. When omitted, HTTP cases default to `http_contract` and CLI cases compare `stdout`, exact `stderr`, and `exit_code`. No `--mode` override ignores a CLI `exit_code` mismatch.
 - `--case <string>`: Replay and debug a single case ID.
 
 **Example:**
@@ -416,11 +419,14 @@ gograft diff --unit <unit-id> --target <binary-or-url> [--mode <comparator-mode>
 **Flags:**
 - `--unit, -u <string>`: Unit ID to compare (*required*).
 - `--target, -t <string>`: Ported Go executable or HTTP service base URL (*required*).
-- `--mode, -m <string>`: Comparator mode: `exact`, `structural_json`, `numeric_tolerance`, `http_contract`, `regex`. Default: `exact`.
+- `--mode, -m <string>`: Comparator mode: `exact`, `structural_json`, `numeric_tolerance`, `http_contract`, `regex`. When omitted, HTTP cases default to `http_contract` and CLI cases compare `stdout`, exact `stderr`, and `exit_code`. No `--mode` override ignores a CLI `exit_code` mismatch.
 - `--jobs, -j <int>`: Parallel worker goroutines (Default: `runtime.NumCPU()`).
 - `--case, -c <string>`: Replay only a specific case ID for pinpoint debugging.
 - `--json`: Output differential comparison results as JSON.
 - `--dir, -d <string>`: Workspace directory (Default: `.`).
+
+> [!NOTE]
+> `gograft diff` fails closed when `0/0` cases are loaded or evaluated.
 
 **Example:**
 ```bash
@@ -433,9 +439,20 @@ gograft diff --unit pkg/calc --target ./bin/modern-calc --case case_001 --json
 
 **Exit Codes:**
 - `0`: All recorded test cases matched the target output perfectly (0 mismatches).
-- `1`: Behavioral diff detected one or more output mismatches.
+- `1`: Behavioral diff detected one or more output mismatches (or `0/0` cases evaluated).
 - `2`: Invalid flag arguments or missing required `--unit`/`--target`.
 - `3`: Target execution error or failed case loading.
+
+---
+
+### Current Status of `fuzz`, `bench`, `profile`, `go` & `origrunner` (`v0.2.2`)
+
+In `v0.2.2`, verification commands enforce real execution via `internal/origrunner/` (ADR-011) and fail closed instead of returning placeholder or unmeasured results (ADR-010):
+
+- **`gograft fuzz`:** Requires `--target`. Sends the exact same mutated input to both original (`unit.original` or `--original-cmd` / `--original-url` / `--original-cwd` / `--env-allow` / `--allow-network`) and target. Counts execution/timeout/comparison errors on either side as failures, fails closed on `0/0` comparisons or missing original specs, and supports `--promote-findings` storing redacted real **original** output.
+- **`gograft bench`:** Requires `--target`. When the unit has a recorded `original` spec (or `--original-cmd` / `--original-url` / `--original-cwd` / `--env-allow` / `--allow-network` is passed), benchmarks **both** original and Go targets over all recorded cases on the same transport and reports measured `original.mean_ns / go.mean_ns` speedup. Otherwise runs in measured Go-only mode (no estimated original timing or speedup ratio).
+- **`gograft profile`:** Runs real Python `cProfile` (`pstats`), Node.js `--cpu-prof` (V8 `.cpuprofile`), and Go `pprof` profiling using `--cmd`, `--language`, `--cwd`, `--timeout`, `--profile-file` (Go only), or `unit.original`. Fails closed when missing, HTTP, or unsupported.
+- **`gograft go` (and MCP `hotpath`):** Requires an existing unit and non-empty recorded cases (no invented cases), updates unit state strictly via `store.Transition`, and returns `not supported` on unimplemented pipeline steps while naming the real CLI command to run (`gograft replay`, `gograft fuzz`, `gograft bench`, `gograft gate`, `gograft shadow`). `EnableShadow` stops before shadow activation (fail-closed) — run `gograft shadow` separately.
 
 ---
 
@@ -556,7 +573,7 @@ gograft cutover kill --unit pkg/billing
 
 ### `gograft verify`
 
-Executes complete behavioral replay, verifies quality gates, stores commit-tied evidence in `.gograft/evidence/`, and advances the unit state to `Verified`.
+Executes complete behavioral replay, verifies quality gates against a clean working tree and real Git `HEAD` SHA (`internal/gitutil`, F9), stores commit-tied `profile_version: "1.2.0"` evidence in `.gograft/evidence/`, and advances the unit state to `Verified`.
 
 ```bash
 gograft verify <unit-id> --target <binary-or-url> [--profile <replay|full>] [--actor <name>]
@@ -576,7 +593,7 @@ gograft verify unit-calc --target ./bin/modern-calc --profile full
 
 ### `gograft approve`
 
-Records human engineering sign-off. This command transitions a unit from `Verified` (or `Shadow`) to `Approved`.
+Records human engineering sign-off. This command enforces valid `profile_version: "1.2.0"` evidence matching the current Git `HEAD` commit SHA (P1.6) and transitions a unit from `Verified` (or `Shadow`) to `Approved`.
 
 ```bash
 gograft approve <unit-id> [--skip-shadow] [--actor <engineer-name>]
@@ -602,10 +619,10 @@ gograft promote <unit-id> [--actor <engineer-name>]
 The final step of the strangler migration: safely eliminates fallback wrappers, removes legacy bridges, confirms that zero traffic falls back to the original, and validates a clean standalone build.
 
 ```bash
-gograft lift [<unit-id>] [--skip-build] [--profile <replay|full>]
+gograft lift [<unit-id>] [--target <binary-or-url>] [--mode <mode>] [--skip-build] [--profile <replay|full>]
 ```
 
-If `<unit-id>` is omitted, `lift` retires all units currently in `Cutover` state.
+In `v0.2.2`, `lift` requires a replay runner (`--target`) and re-verifies recorded cases inside an isolated copy (F8), rejecting stale pre-`"1.2.0"` evidence or mismatches before retiring legacy bridges. If `<unit-id>` is omitted, `lift` retires all units currently in `Cutover` state.
 
 ---
 
@@ -821,24 +838,25 @@ gograft verify unit-transform --target ./bin/csv-tool --profile full
 
 ### The 15 MCP Tools
 
-The `gograft mcp` server provides 14 tightly scoped tools (see also [STATUS.md](../STATUS.md)):
+The `gograft mcp` server provides 15 tightly scoped tools (see also [STATUS.md](../STATUS.md)):
 
 | MCP Tool | Description | Inputs |
 | :--- | :--- | :--- |
 | `status` | Query migration state, dependency waves, and blockers. | `dir` (optional) |
 | `claim_unit` | Acquire a time-bounded lease on a `Ready` unit. | `unit_id`, `actor`, `ttl_seconds` |
-| `inspect_unit` | View original code files (Go, Python, TS, JS), sample cases, and semantic traps. | `unit_id` |
+| `inspect_unit` | View original code files (Go, Python, TS, JS, Ruby), sample cases, and semantic traps. | `unit_id` |
 | `record_cases` | Run original code in the sandbox to generate cases. To choose a different classification, use `gograft record --kind` in the CLI. | `unit_id`, `command`, `url` |
 | `verify_diff` | Build Go target, replay cases, return diffs on mismatch. | `unit_id`, `target`, `mode` |
-| `run_gate` | Run the full Quality Gate pipeline (`build`, `format`, `vet`, `staticcheck`, `race`, `govulncheck`, `replay`, `error_paths`, `api_compat`) and create v2 evidence. | `unit_id`, `target`, `profile` |
-| `mark_verified` | Transition unit to `Verified` (fail-closed; requires valid v2 evidence for current Git commit). | `unit_id`, `commit_sha` |
+| `run_gate` | Run the full Quality Gate pipeline (`build`, `format`, `vet`, `staticcheck`, `race`, `govulncheck`, `replay`, `error_paths`, `api_compat`) and create v2 evidence (`profile_version: "1.2.0"`). | `unit_id`, `target`, `profile` |
+| `mark_verified` | Transition unit to `Verified` (fail-closed; requires valid v2 evidence with `profile_version: "1.2.0"` for current Git commit). | `unit_id`, `commit_sha` |
 | `handoff` | Write `HANDOFF.md` documenting session accomplishments. | `unit_id`, `summary`, `next_steps` |
 | `analyze` | Analyze codebase dependencies and view topological migration wave ordering (read-only). | `source`, `dir` |
-| `profile` | Profile legacy execution and rank candidate hot functions for migration (read-only). | `unit_id`, `cmd`, `dir` |
+| `profile` | Profile legacy execution (real Python `cProfile`, Node `--cpu-prof`, Go `pprof`; fails closed when missing/unsupported). | `unit_id`, `cmd`, `dir` |
 | `bridge` | Scaffold strangler sidecar bridge, manifest, and client wrappers. | `unit_id`, `source`, `dir` |
-| `hotpath` | Execute guided hot-path porting pipeline up to the human approval boundary (Rule R-1). | `unit_id`, `dir` |
-| `fuzz_bench` | Run differential fuzz testing or latency/throughput benchmarking against recorded cases. | `unit_id`, `mode`, `target` |
-| `shadow_status` | Inspect front-door shadow mode execution metrics, request counts, and mismatch logs (read-only). | `unit_id`, `dir` |
+| `hotpath` | Execute guided hot-path pipeline up to the human boundary; fails closed on missing unit/cases, unimplemented steps, and `EnableShadow` (run `gograft shadow` separately). | `unit_id`, `dir` |
+| `fuzz_bench` | Run differential fuzzing (`fuzz`, real original vs target) or benchmarking (`bench`, dual-side when original spec exists or Go-only); requires `target` and propagates errors. | `unit_id`, `mode`, `target` |
+| `shadow_status` | Inspect front-door shadow mode execution metrics, request counts, and real `.gograft/reports/shadow_mismatches.jsonl` counts (read-only, `A-10`). | `unit_id`, `dir` |
+| `audit_code` | Run Go security audit rules (read-only) and return sanitized findings for a unit or directory. | `unit_id`, `dir` |
 
 ### Agent Operating Loop
 
@@ -871,7 +889,8 @@ flowchart TD
 
 `gograft` enforces strict zero-leakage credential redaction:
 - **Format-Preserving Substitution:** Credit card numbers, JWTs, UUIDs, and API tokens are replaced with synthetic, validly formatted test tokens **before** any case data touches disk.
-- **Fail-Closed Guarantee:** If a payload contains an ambiguous secret token that cannot be safely redacted, recording is aborted immediately.
+- **Fail-Closed Guarantee:** If a payload contains an ambiguous secret token that cannot be safely redacted, recording or report writing is aborted immediately without writing unredacted bytes.
+- **Reports & Terminal Output (`v0.2.2`):** Replay, diff, and fuzz engines compare raw values in memory, then route all report writes (`.gograft/reports/`, `SaveMismatchCase`, `SaveScorecard`) and terminal/CI mismatch output through a shared fail-closed redacting writer in `internal/redactor/`. `gograft init` adds `.gograft/reports/` to `.gitignore` alongside `.gograft/local/`. Redaction also covers `Input.Files`, `ExpectedOutput.ErrorMessage`, `Effects` / `ExpectedOutput.Effects`, `map[string]string`, `[]string`, `[]byte`, and single-line JSON-escaped PEM blocks (`A-07`–`A-09`).
 
 ```json
 // Example: Original captured header

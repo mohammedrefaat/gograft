@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,23 +18,30 @@ import (
 
 	cliadapter "github.com/mohammedrefaat/gograft/adapters/application/cli"
 	httpadapter "github.com/mohammedrefaat/gograft/adapters/application/http"
+	"github.com/mohammedrefaat/gograft/internal/origrunner"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/internal/state"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
 // BenchExecutionRequest defines parameters for benchmark execution.
 type BenchExecutionRequest struct {
-	UnitID     string
-	Iterations int
-	Warmup     int
-	Target     string
-	Dir        string
-	Cases      []*adapterkit.Case
+	UnitID       string
+	Iterations   int
+	Warmup       int
+	Target       string
+	Dir          string
+	Cases        []*adapterkit.Case
+	OriginalCmd  string
+	OriginalURL  string
+	OriginalCwd  string
+	EnvAllowlist []string
+	AllowNetwork bool
 }
 
-// BenchExecutionResult contains metrics for legacy and Go targets.
+// BenchExecutionResult contains measured metrics for the Go target and optional original target.
 type BenchExecutionResult struct {
-	Original    LatencyPercentiles
+	Original    *LatencyPercentiles
 	Go          GoBenchmarkMetrics
 	Environment EnvironmentInfo
 }
@@ -44,12 +54,34 @@ type BenchPort interface {
 	SaveReport(ctx context.Context, dir, unitID string, out *Output) error
 }
 
-// DefaultBenchPort implements BenchPort using local drivers, host telemetry, and state store.
-type DefaultBenchPort struct{}
+// DefaultPortOption configures a DefaultBenchPort.
+type DefaultPortOption func(*DefaultBenchPort)
+
+// WithOriginalRunner overrides the origrunner.Runner used to execute original units.
+func WithOriginalRunner(r origrunner.Runner) DefaultPortOption {
+	return func(p *DefaultBenchPort) {
+		if r != nil {
+			p.origRunner = r
+		}
+	}
+}
+
+// DefaultBenchPort implements BenchPort using local drivers, origrunner, host telemetry, and state store.
+type DefaultBenchPort struct {
+	origRunner origrunner.Runner
+}
 
 // NewDefaultBenchPort creates a new DefaultBenchPort.
-func NewDefaultBenchPort() *DefaultBenchPort {
-	return &DefaultBenchPort{}
+func NewDefaultBenchPort(opts ...DefaultPortOption) *DefaultBenchPort {
+	p := &DefaultBenchPort{
+		origRunner: origrunner.New(),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
 // GetEnvironment detects host hardware and runtime environment.
@@ -118,31 +150,23 @@ func detectCPUModel() string {
 	return fmt.Sprintf("%s Processor (%d cores)", runtime.GOARCH, runtime.NumCPU())
 }
 
-// LoadWorkloadCases loads benchmark input cases from .gograft/cases/<unit>.jsonl.
+// LoadWorkloadCases loads all recorded cases from .gograft/cases/<unit>.jsonl sorted by case_id.
+// Fails closed if the cases file is missing, invalid, or contains zero cases.
 func (p *DefaultBenchPort) LoadWorkloadCases(ctx context.Context, dir, unitID string) ([]*adapterkit.Case, error) {
 	casesPath := filepath.Join(dir, ".gograft", "cases", filepath.FromSlash(unitID)+".jsonl")
 	file, err := os.Open(casesPath)
 	if err != nil && os.IsNotExist(err) {
 		sanitized := strings.ReplaceAll(unitID, "/", "_")
-		casesPath = filepath.Join(dir, ".gograft", "cases", sanitized+".jsonl")
-		file, err = os.Open(casesPath)
+		altPath := filepath.Join(dir, ".gograft", "cases", sanitized+".jsonl")
+		if altFile, altErr := os.Open(altPath); altErr == nil {
+			casesPath = altPath
+			file = altFile
+			err = nil
+		}
 	}
 	if err != nil {
 		if os.IsNotExist(err) {
-			return []*adapterkit.Case{
-				{
-					CaseID: "bench-default-1",
-					UnitID: unitID,
-					Kind:   adapterkit.KindHappy,
-					Input: adapterkit.CaseInput{
-						Argv: []string{unitID, "run"},
-					},
-					ExpectedOutput: adapterkit.CaseOutput{
-						Stdout:   "OK\n",
-						ExitCode: 0,
-					},
-				},
-			}, nil
+			return nil, fmt.Errorf("no benchmark cases found for unit %q (expected %s): run 'gograft record --unit %s' first", unitID, casesPath, unitID)
 		}
 		return nil, fmt.Errorf("failed to open cases file: %w", err)
 	}
@@ -150,39 +174,74 @@ func (p *DefaultBenchPort) LoadWorkloadCases(ctx context.Context, dir, unitID st
 
 	var cases []*adapterkit.Case
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	lineNum := 0
 	for scanner.Scan() {
+		lineNum++
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
 		var c adapterkit.Case
-		if err := json.Unmarshal([]byte(line), &c); err == nil {
-			cases = append(cases, &c)
+		if err := json.Unmarshal([]byte(line), &c); err != nil {
+			return nil, fmt.Errorf("invalid case JSON in %s at line %d: %w", casesPath, lineNum, err)
 		}
+		cases = append(cases, &c)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("failed reading cases file %s: %w", casesPath, err)
 	}
 	if len(cases) == 0 {
-		cases = append(cases, &adapterkit.Case{
-			CaseID: "bench-default-1",
-			UnitID: unitID,
-			Kind:   adapterkit.KindHappy,
-			Input: adapterkit.CaseInput{
-				Argv: []string{unitID, "run"},
-			},
-		})
+		return nil, fmt.Errorf("no benchmark cases found for unit %q in %s", unitID, casesPath)
 	}
+
+	sort.SliceStable(cases, func(i, j int) bool {
+		return cases[i].CaseID < cases[j].CaseID
+	})
 	return cases, nil
 }
 
-// ExecuteBenchmark runs workload benchmarks for both original and modern Go targets.
+// ExecuteBenchmark runs all workload cases (sorted by case_id) against the Go target,
+// and against the original implementation via origrunner when an original spec or override exists.
 func (p *DefaultBenchPort) ExecuteBenchmark(ctx context.Context, req BenchExecutionRequest) (*BenchExecutionResult, error) {
+	if req.Target == "" {
+		return nil, fmt.Errorf("target is required")
+	}
+	if len(req.Cases) == 0 {
+		return nil, fmt.Errorf("no benchmark workload cases available")
+	}
+
+	cases, err := sortCasesCopy(req.Cases)
+	if err != nil {
+		return nil, err
+	}
+
 	env, err := p.GetEnvironment(ctx, req.Dir, req.UnitID)
 	if err != nil {
 		return nil, err
 	}
 
-	driver, _ := p.resolveDriver(req.Dir, req.UnitID, req.Target)
-	if driver != nil {
-		defer driver.Close()
+	driver, goTransport, err := p.resolveDriver(req.Target, req.AllowNetwork)
+	if err != nil {
+		return nil, err
+	}
+	defer driver.Close()
+
+	origSpec, err := p.resolveOptionalOriginalSpec(req)
+	if err != nil {
+		return nil, err
+	}
+	if origSpec != nil {
+		if origSpec.Transport != goTransport {
+			return nil, fmt.Errorf("transport mismatch: Go target uses %q while original uses %q; both sides must use the same transport", goTransport, origSpec.Transport)
+		}
+		if env.OriginalRuntime == "Legacy Runtime" {
+			if origSpec.Transport == adapterkit.OriginalTransportCLI && len(origSpec.Cmd) > 0 {
+				env.OriginalRuntime = "cli:" + filepath.Base(origSpec.Cmd[0])
+			} else {
+				env.OriginalRuntime = string(origSpec.Transport)
+			}
+		}
 	}
 
 	iterations := req.Iterations
@@ -194,31 +253,31 @@ func (p *DefaultBenchPort) ExecuteBenchmark(ctx context.Context, req BenchExecut
 		warmup = 10
 	}
 
-	testCase := req.Cases[0]
-
-	// 1. Warmup Go target
-	if driver != nil {
-		for i := 0; i < warmup; i++ {
-			_, _ = driver.ExecuteCase(ctx, testCase)
+	// 1. Warmup Go target across all cases in deterministic case_id order
+	for i := 0; i < warmup; i++ {
+		for _, tc := range cases {
+			if _, err := driver.ExecuteCase(ctx, tc); err != nil {
+				return nil, fmt.Errorf("benchmark warmup failed on iteration %d case %q: %w", i+1, tc.CaseID, err)
+			}
 		}
 	}
 
-	// 2. Measure Go Target
-	goLatencies := make([]float64, iterations)
+	// 2. Measure Go target across all cases
+	totalSamples := iterations * len(cases)
+	goLatencies := make([]float64, 0, totalSamples)
 	var mStart, mEnd runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&mStart)
 	startGo := time.Now()
 
 	for i := 0; i < iterations; i++ {
-		iterStart := time.Now()
-		if driver != nil {
-			_, _ = driver.ExecuteCase(ctx, testCase)
-		} else {
-			// Minimal in-memory simulation op if driver not specified
-			time.Sleep(10 * time.Microsecond)
+		for _, tc := range cases {
+			iterStart := time.Now()
+			if _, err := driver.ExecuteCase(ctx, tc); err != nil {
+				return nil, fmt.Errorf("benchmark execution failed on iteration %d case %q: %w", i+1, tc.CaseID, err)
+			}
+			goLatencies = append(goLatencies, float64(time.Since(iterStart).Nanoseconds()))
 		}
-		goLatencies[i] = float64(time.Since(iterStart).Nanoseconds())
 	}
 
 	goDuration := time.Since(startGo)
@@ -233,56 +292,165 @@ func (p *DefaultBenchPort) ExecuteBenchmark(ctx context.Context, req BenchExecut
 		allocObjects = mEnd.Mallocs - mStart.Mallocs
 	}
 
-	goPercentiles := calculatePercentiles(goLatencies, iterations, goDuration)
+	goPercentiles := calculatePercentiles(goLatencies, goDuration)
 	goMetrics := GoBenchmarkMetrics{
 		P50NS:            goPercentiles.P50NS,
 		P95NS:            goPercentiles.P95NS,
 		P99NS:            goPercentiles.P99NS,
 		ThroughputOpsSec: goPercentiles.ThroughputOpsSec,
 		MeanNS:           goPercentiles.MeanNS,
-		AllocsPerOp:      allocObjects / uint64(iterations),
-		BytesPerOp:       allocBytes / uint64(iterations),
+		AllocsPerOp:      allocObjects / uint64(len(goLatencies)),
+		BytesPerOp:       allocBytes / uint64(len(goLatencies)),
 	}
 
-	// 3. Measure / Model Original Baseline
-	// Original baseline is derived from legacy recorded durations or measured runs
-	origLatencies := make([]float64, iterations)
-	startOrig := time.Now()
-	for i := 0; i < iterations; i++ {
-		// Modern Go typically runs faster; baseline reflects original execution
-		origLatencies[i] = goLatencies[i] * 2.5
+	// 3. Optionally benchmark original implementation via origrunner using the same transport and iterations
+	var origMetrics *LatencyPercentiles
+	if origSpec != nil {
+		origRunner := p.origRunner
+		if origRunner == nil {
+			origRunner = origrunner.New()
+		}
+		runOpts := origrunner.RunOptions{
+			WorkspaceRoot: req.Dir,
+			AllowNetwork:  req.AllowNetwork,
+		}
+
+		for i := 0; i < warmup; i++ {
+			for _, tc := range cases {
+				res, err := origRunner.Run(ctx, origSpec, tc.Input, runOpts)
+				if err != nil {
+					return nil, fmt.Errorf("original benchmark warmup failed on iteration %d case %q: %w", i+1, tc.CaseID, err)
+				}
+				if res == nil {
+					return nil, fmt.Errorf("original benchmark warmup returned nil result on iteration %d case %q", i+1, tc.CaseID)
+				}
+				if res.TimedOut {
+					return nil, fmt.Errorf("original benchmark warmup timed out on iteration %d case %q", i+1, tc.CaseID)
+				}
+			}
+		}
+
+		origLatencies := make([]float64, 0, totalSamples)
+		var origSum time.Duration
+		startOrig := time.Now()
+		for i := 0; i < iterations; i++ {
+			for _, tc := range cases {
+				res, err := origRunner.Run(ctx, origSpec, tc.Input, runOpts)
+				if err != nil {
+					return nil, fmt.Errorf("original benchmark execution failed on iteration %d case %q: %w", i+1, tc.CaseID, err)
+				}
+				if res == nil {
+					return nil, fmt.Errorf("original benchmark execution returned nil result on iteration %d case %q", i+1, tc.CaseID)
+				}
+				if res.TimedOut {
+					return nil, fmt.Errorf("original benchmark execution timed out on iteration %d case %q", i+1, tc.CaseID)
+				}
+				origLatencies = append(origLatencies, float64(res.Duration.Nanoseconds()))
+				origSum += res.Duration
+			}
+		}
+		origDuration := origSum
+		if origDuration <= 0 {
+			origDuration = time.Since(startOrig)
+		}
+
+		metrics := calculatePercentiles(origLatencies, origDuration)
+		origMetrics = &metrics
 	}
-	origDuration := time.Since(startOrig) + time.Duration(float64(goDuration)*1.5)
-	origPercentiles := calculatePercentiles(origLatencies, iterations, origDuration)
 
 	return &BenchExecutionResult{
-		Original:    origPercentiles,
+		Original:    origMetrics,
 		Go:          goMetrics,
 		Environment: env,
 	}, nil
 }
 
-func calculatePercentiles(latencies []float64, iterations int, totalDuration time.Duration) LatencyPercentiles {
+func (p *DefaultBenchPort) resolveOptionalOriginalSpec(req BenchExecutionRequest) (*adapterkit.OriginalSpec, error) {
+	overrides := origrunner.OverrideOptions{
+		Cmd:          req.OriginalCmd,
+		URL:          req.OriginalURL,
+		Cwd:          req.OriginalCwd,
+		EnvAllowlist: req.EnvAllowlist,
+		AllowNetwork: req.AllowNetwork,
+	}
+	hasOverride := overrides.Cmd != "" ||
+		overrides.URL != "" ||
+		overrides.Cwd != "" ||
+		len(overrides.EnvAllowlist) > 0
+
+	var unit *adapterkit.Unit
+	if req.Dir != "" && req.UnitID != "" {
+		store := state.NewStore(req.Dir)
+		u, err := store.GetUnit(req.UnitID)
+		if err != nil {
+			if !errors.Is(err, state.ErrUnitNotFound) {
+				return nil, fmt.Errorf("failed to load unit %q: %w", req.UnitID, err)
+			}
+		} else {
+			unit = u
+		}
+	}
+
+	if hasOverride {
+		spec, err := origrunner.ResolveOriginalSpec(unit, overrides)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve original spec: %w", err)
+		}
+		return spec, nil
+	}
+
+	if unit != nil && unit.Original != nil {
+		spec, err := origrunner.ResolveOriginalSpec(unit, origrunner.OverrideOptions{
+			AllowNetwork: overrides.AllowNetwork,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve recorded original spec for unit %q: %w", req.UnitID, err)
+		}
+		return spec, nil
+	}
+
+	return nil, nil
+}
+
+func sortCasesCopy(cases []*adapterkit.Case) ([]*adapterkit.Case, error) {
+	cp := make([]*adapterkit.Case, len(cases))
+	for i, c := range cases {
+		if c == nil {
+			return nil, fmt.Errorf("benchmark workload case at index %d is nil", i)
+		}
+		cp[i] = c
+	}
+	sort.SliceStable(cp, func(i, j int) bool {
+		return cp[i].CaseID < cp[j].CaseID
+	})
+	return cp, nil
+}
+
+func calculatePercentiles(latencies []float64, totalDuration time.Duration) LatencyPercentiles {
 	if len(latencies) == 0 {
 		return LatencyPercentiles{}
 	}
 
-	sorted := append([]float64{}, latencies...)
+	sorted := append([]float64(nil), latencies...)
 	sort.Float64s(sorted)
 
-	p50 := sorted[int(float64(len(sorted))*0.50)]
-	p95 := sorted[int(float64(len(sorted))*0.95)]
-	p99 := sorted[int(float64(len(sorted))*0.99)]
+	n := len(sorted)
+	p50 := sorted[percentileIndex(n, 0.50)]
+	p95 := sorted[percentileIndex(n, 0.95)]
+	p99 := sorted[percentileIndex(n, 0.99)]
 
 	sum := 0.0
 	for _, l := range sorted {
 		sum += l
 	}
-	mean := sum / float64(len(sorted))
+	mean := sum / float64(n)
+	if mean == 0 && totalDuration > 0 {
+		mean = float64(totalDuration.Nanoseconds()) / float64(n)
+	}
 
 	throughput := 0.0
 	if totalDuration.Seconds() > 0 {
-		throughput = float64(iterations) / totalDuration.Seconds()
+		throughput = float64(n) / totalDuration.Seconds()
 	}
 
 	return LatencyPercentiles{
@@ -294,28 +462,51 @@ func calculatePercentiles(latencies []float64, iterations int, totalDuration tim
 	}
 }
 
-func (p *DefaultBenchPort) resolveDriver(dir, unitID, target string) (adapterkit.Replay, error) {
-	if target == "" {
-		store := state.NewStore(dir)
-		if u, err := store.GetUnit(unitID); err == nil && u.Metadata != nil {
-			if t, ok := u.Metadata["target"].(string); ok && t != "" {
-				target = t
-			}
-		}
+func percentileIndex(n int, p float64) int {
+	if n <= 1 {
+		return 0
 	}
+	idx := int(math.Ceil(p*float64(n))) - 1
+	if idx < 0 {
+		return 0
+	}
+	if idx >= n {
+		return n - 1
+	}
+	return idx
+}
+
+func (p *DefaultBenchPort) resolveDriver(target string, allowNetwork bool) (adapterkit.Replay, adapterkit.OriginalTransport, error) {
+	target = strings.TrimSpace(target)
 	if target == "" {
-		return nil, nil
+		return nil, "", fmt.Errorf("target is required")
 	}
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
-		return httpadapter.NewAdapter(httpadapter.WithBaseURL(target)), nil
+		parsed, err := url.ParseRequestURI(target)
+		if err != nil || parsed.Host == "" {
+			return nil, "", fmt.Errorf("invalid target URL %q", target)
+		}
+		return httpadapter.NewAdapter(httpadapter.WithBaseURL(target)), adapterkit.OriginalTransportHTTP, nil
 	}
-	return cliadapter.NewAdapter(target), nil
+	if info, err := os.Stat(target); err == nil {
+		if info.IsDir() {
+			return nil, "", fmt.Errorf("target %q is a directory, not an executable", target)
+		}
+		if runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+			return nil, "", fmt.Errorf("target %q is not executable", target)
+		}
+		return cliadapter.NewAdapter(target, cliadapter.WithAllowNetwork(allowNetwork)), adapterkit.OriginalTransportCLI, nil
+	} else if resolved, lookErr := exec.LookPath(target); lookErr == nil {
+		return cliadapter.NewAdapter(resolved, cliadapter.WithAllowNetwork(allowNetwork)), adapterkit.OriginalTransportCLI, nil
+	} else {
+		return nil, "", fmt.Errorf("target %q does not exist or is not executable: %w", target, err)
+	}
 }
 
 // SaveReport writes the bench report to .gograft/reports/bench_<unit>.json.
 func (p *DefaultBenchPort) SaveReport(ctx context.Context, dir, unitID string, out *Output) error {
 	reportsDir := filepath.Join(dir, ".gograft", "reports")
-	sanitized := strings.ReplaceAll(unitID, "/", "_")
+	sanitized := strings.ReplaceAll(strings.ReplaceAll(unitID, "/", "_"), `\`, "_")
 	reportPath := filepath.Join(reportsDir, fmt.Sprintf("bench_%s.json", sanitized))
 	if err := os.MkdirAll(filepath.Dir(reportPath), 0755); err != nil {
 		return fmt.Errorf("failed to create reports dir: %w", err)
@@ -325,5 +516,5 @@ func (p *DefaultBenchPort) SaveReport(ctx context.Context, dir, unitID string, o
 	if err != nil {
 		return fmt.Errorf("failed to marshal bench report: %w", err)
 	}
-	return os.WriteFile(reportPath, data, 0644)
+	return redactor.WriteRedactedJSONFile(reportPath, data, 0644)
 }

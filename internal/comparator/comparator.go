@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
@@ -139,10 +140,43 @@ func (c *Comparator) Compare(mode string, expected, actual any) (*ComparisonResu
 	}, nil
 }
 
+// IsHTTPOutput reports whether the output pair carries HTTP response fields.
+// Any non-zero status code or recorded response header marks an HTTP contract output.
+func IsHTTPOutput(expected, actual *adapterkit.CaseOutput) bool {
+	if expected != nil && (expected.StatusCode != 0 || len(expected.Headers) > 0) {
+		return true
+	}
+	if actual != nil && (actual.StatusCode != 0 || len(actual.Headers) > 0) {
+		return true
+	}
+	return false
+}
+
+// DefaultModeForOutput chooses the default comparison mode from the output shape.
+// HTTP outputs keep http_contract; CLI/subprocess outputs use exact (comparing stdout,
+// stderr, exit_code, and body when present).
+func DefaultModeForOutput(expected, actual *adapterkit.CaseOutput) string {
+	if IsHTTPOutput(expected, actual) {
+		return ModeHTTPContract
+	}
+	return ModeExact
+}
+
 // CompareCaseOutput evaluates full case output structures (HTTP or CLI execution).
+//
+// When mode is empty, the default mode is selected from the output shape via
+// DefaultModeForOutput: HTTP outputs use http_contract and CLI/subprocess outputs
+// use exact.
+//
+// Stderr policy: under exact mode, stderr is compared byte-for-byte (exact match),
+// so unexpected stderr output or missing expected stderr both fail closed.
+//
+// Exit-code invariant: no comparison mode may ignore a mismatched or non-zero
+// exit_code on a CLI/subprocess output.
 func (c *Comparator) CompareCaseOutput(mode string, expected, actual *adapterkit.CaseOutput) (*ComparisonResult, error) {
+	isCLI := !IsHTTPOutput(expected, actual)
 	if mode == "" {
-		mode = ModeHTTPContract
+		mode = DefaultModeForOutput(expected, actual)
 	}
 
 	var mismatches []adapterkit.Mismatch
@@ -152,42 +186,75 @@ func (c *Comparator) CompareCaseOutput(mode string, expected, actual *adapterkit
 		mismatches = c.compareHTTPContract(expected, actual)
 
 	case ModeErrorEquivalence:
-		mismatches = c.compareErrorEquivalence(expected.ErrorMessage, actual.ErrorMessage, expected.ExitCode, actual.ExitCode)
+		if expected == nil || actual == nil {
+			mismatches = append(mismatches, adapterkit.Mismatch{
+				Path:    "$",
+				Message: "missing CaseOutput payload for error equivalence comparison",
+			})
+		} else {
+			mismatches = c.compareErrorEquivalence(expected.ErrorMessage, actual.ErrorMessage, expected.ExitCode, actual.ExitCode)
+		}
 
 	case ModeExact:
-		// Exact comparison of stdout/body
-		mismatches = append(mismatches, c.compareExact(toBytes(expected.Body), toBytes(actual.Body))...)
-		if expected.Stdout != actual.Stdout {
+		if expected == nil || actual == nil {
 			mismatches = append(mismatches, adapterkit.Mismatch{
-				Path:     "stdout",
-				Expected: expected.Stdout,
-				Actual:   actual.Stdout,
-				Message:  "stdout mismatch",
+				Path:    "$",
+				Message: "missing CaseOutput payload for exact comparison",
 			})
-		}
-		if expected.ExitCode != actual.ExitCode {
-			mismatches = append(mismatches, adapterkit.Mismatch{
-				Path:     "exit_code",
-				Expected: expected.ExitCode,
-				Actual:   actual.ExitCode,
-				Message:  fmt.Sprintf("exit code mismatch: %d != %d", expected.ExitCode, actual.ExitCode),
-			})
+		} else {
+			// Exact comparison of body (when present), stdout, stderr, and exit_code.
+			if expected.Body != nil || actual.Body != nil {
+				mismatches = append(mismatches, c.compareExact(toBytes(expected.Body), toBytes(actual.Body))...)
+			}
+			if expected.Stdout != actual.Stdout {
+				mismatches = append(mismatches, adapterkit.Mismatch{
+					Path:     "stdout",
+					Expected: expected.Stdout,
+					Actual:   actual.Stdout,
+					Message:  "stdout mismatch",
+				})
+			}
+			// Stderr policy: compare stderr strictly (exact byte-for-byte match) so
+			// unexpected warnings/errors on stderr fail closed.
+			if expected.Stderr != actual.Stderr {
+				mismatches = append(mismatches, adapterkit.Mismatch{
+					Path:     "stderr",
+					Expected: expected.Stderr,
+					Actual:   actual.Stderr,
+					Message:  "stderr mismatch",
+				})
+			}
+			if expected.ExitCode != actual.ExitCode {
+				mismatches = append(mismatches, adapterkit.Mismatch{
+					Path:     "exit_code",
+					Expected: expected.ExitCode,
+					Actual:   actual.ExitCode,
+					Message:  fmt.Sprintf("exit code mismatch: %d != %d", expected.ExitCode, actual.ExitCode),
+				})
+			}
 		}
 
 	case ModeStructuralJSON:
-		jc := NewJSONComparator(c.ruleEngine, c.numericDelta)
-		diffs, err := jc.CompareJSON(toBytes(expected.Body), toBytes(actual.Body))
-		if err != nil {
-			return nil, err
-		}
-		mismatches = append(mismatches, diffs...)
-		if expected.StatusCode != actual.StatusCode {
+		if expected == nil || actual == nil {
 			mismatches = append(mismatches, adapterkit.Mismatch{
-				Path:     "status_code",
-				Expected: expected.StatusCode,
-				Actual:   actual.StatusCode,
-				Message:  fmt.Sprintf("status code mismatch: %d != %d", expected.StatusCode, actual.StatusCode),
+				Path:    "$",
+				Message: "missing CaseOutput payload for structural_json comparison",
 			})
+		} else {
+			jc := NewJSONComparator(c.ruleEngine, c.numericDelta)
+			diffs, err := jc.CompareJSON(toBytes(expected.Body), toBytes(actual.Body))
+			if err != nil {
+				return nil, err
+			}
+			mismatches = append(mismatches, diffs...)
+			if expected.StatusCode != actual.StatusCode {
+				mismatches = append(mismatches, adapterkit.Mismatch{
+					Path:     "status_code",
+					Expected: expected.StatusCode,
+					Actual:   actual.StatusCode,
+					Message:  fmt.Sprintf("status code mismatch: %d != %d", expected.StatusCode, actual.StatusCode),
+				})
+			}
 		}
 
 	case ModeEffectMultiset:
@@ -204,6 +271,16 @@ func (c *Comparator) CompareCaseOutput(mode string, expected, actual *adapterkit
 		return nil, fmt.Errorf("unsupported mode for CaseOutput: %q", mode)
 	}
 
+	// Exit-code invariant: no mode may ignore a mismatched exit code on a CLI case.
+	if isCLI && expected != nil && actual != nil && expected.ExitCode != actual.ExitCode && !hasMismatchPath(mismatches, "exit_code") {
+		mismatches = append(mismatches, adapterkit.Mismatch{
+			Path:     "exit_code",
+			Expected: expected.ExitCode,
+			Actual:   actual.ExitCode,
+			Message:  fmt.Sprintf("exit code mismatch: %d != %d", expected.ExitCode, actual.ExitCode),
+		})
+	}
+
 	// When not in ModeEffectMultiset, if either expected or actual produced side effects,
 	// also validate effect equivalence to ensure no unexpected or missing side effects.
 	if mode != ModeEffectMultiset && expected != nil && actual != nil && (len(expected.Effects) > 0 || len(actual.Effects) > 0) {
@@ -212,6 +289,9 @@ func (c *Comparator) CompareCaseOutput(mode string, expected, actual *adapterkit
 
 	// Deterministic sorting (Rule 2)
 	sort.Slice(mismatches, func(i, j int) bool {
+		if mismatches[i].Path == mismatches[j].Path {
+			return mismatches[i].Message < mismatches[j].Message
+		}
 		return mismatches[i].Path < mismatches[j].Path
 	})
 
@@ -227,6 +307,15 @@ func (c *Comparator) CompareCaseOutput(mode string, expected, actual *adapterkit
 		Mismatches: mismatches,
 		Summary:    summary,
 	}, nil
+}
+
+func hasMismatchPath(mismatches []adapterkit.Mismatch, path string) bool {
+	for _, m := range mismatches {
+		if m.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // BuildReport constructs an adapterkit.Report from the comparison result.
@@ -274,7 +363,7 @@ func (c *Comparator) SaveMismatchCase(targetDir, unitID, caseID string, input *a
 
 	filename := fmt.Sprintf("mismatch_%s_%s.json", unitID, caseID)
 	fullPath := filepath.Join(targetDir, filename)
-	if err := os.WriteFile(fullPath, data, 0644); err != nil {
+	if err := redactor.WriteRedactedJSONFile(fullPath, data, 0644); err != nil {
 		return "", err
 	}
 

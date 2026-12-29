@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mohammedrefaat/gograft/internal/gate"
+	"github.com/mohammedrefaat/gograft/internal/gitutil"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
@@ -119,9 +120,12 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 		}
 	}
 
-	commitSHA, _ := uc.port.GetCurrentCommitSHA(ctx, absDir)
-	if commitSHA == "" {
-		commitSHA = "0000000000000000000000000000000000000000"
+	commitSHA, err := uc.port.GetCurrentCommitSHA(ctx, absDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve HEAD commit SHA: %w", err)
+	}
+	if !gitutil.IsValidCommitSHA(commitSHA) {
+		return nil, fmt.Errorf("invalid or zero commit SHA %q: gate evidence requires a valid git commit", commitSHA)
 	}
 
 	passed := report.Passed && allRequiredChecksPassed(report, profileChecks)
@@ -134,7 +138,7 @@ func (uc *UseCase) Run(ctx context.Context, in Input) (*Output, error) {
 			UnitID:         in.UnitID,
 			CommitSHA:      commitSHA,
 			Profile:        adapterkit.EvidenceProfile(profile),
-			ProfileVersion: adapterkit.FullProfileVersionV110,
+			ProfileVersion: adapterkit.CurrentProfileVersion,
 			ProfileChecks:  profileChecks,
 			VerifiedAt:     time.Now().UTC().Format(time.RFC3339),
 			VerifiedBy:     "agent",

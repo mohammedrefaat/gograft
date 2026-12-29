@@ -1,5 +1,120 @@
 package adapterkit
 
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+// OriginalTransport identifies how the original unit implementation is invoked.
+type OriginalTransport string
+
+const (
+	OriginalTransportCLI  OriginalTransport = "cli"
+	OriginalTransportHTTP OriginalTransport = "http"
+)
+
+// OriginalSpec describes how to execute the original (legacy) implementation
+// of a unit for baseline recording, differential fuzzing, benchmarking, and profiling.
+// It never stores secret values — EnvAllowlist holds environment variable names only.
+type OriginalSpec struct {
+	Transport    OriginalTransport `json:"transport"`               // "cli" or "http"
+	Cmd          []string          `json:"cmd,omitempty"`           // Required when transport == "cli"; argv slice (no shell wrapper)
+	BaseURL      string            `json:"base_url,omitempty"`      // Required when transport == "http"; scheme + host + optional base path
+	Cwd          string            `json:"cwd,omitempty"`           // Optional working directory relative to workspace root (default ".")
+	EnvAllowlist []string          `json:"env_allowlist,omitempty"` // Host env var NAMES allowed through sandbox (never KEY=VALUE)
+	AllowNetwork bool              `json:"allow_network,omitempty"` // Explicit opt-in for outbound/non-loopback network (default false)
+	TimeoutMS    int               `json:"timeout_ms,omitempty"`    // Optional per-run timeout in milliseconds (0 = runner default, 15000)
+	RecordedAt   string            `json:"recorded_at,omitempty"`   // RFC 3339 timestamp when this spec was captured or updated
+}
+
+// Validate checks structural and safety invariants on OriginalSpec without inspecting secrets.
+// Secret literal scanning is performed by internal/redactor in core packages (Rule 8).
+func (s *OriginalSpec) Validate() error {
+	if s == nil {
+		return errors.New("original spec cannot be nil")
+	}
+
+	switch s.Transport {
+	case OriginalTransportCLI:
+		if len(s.Cmd) == 0 || strings.TrimSpace(s.Cmd[0]) == "" {
+			return errors.New(`original spec with transport "cli" requires a non-empty cmd argv slice`)
+		}
+		if s.BaseURL != "" {
+			return errors.New(`original spec with transport "cli" must not set base_url`)
+		}
+		base := strings.ToLower(path.Base(strings.ReplaceAll(s.Cmd[0], `\`, `/`)))
+		if (base == "sh" || base == "bash" || base == "dash" || base == "zsh") && len(s.Cmd) >= 2 && s.Cmd[1] == "-c" {
+			return errors.New("original spec cmd must be a direct argv slice, not a shell wrapper")
+		}
+		if (base == "cmd" || base == "cmd.exe") && len(s.Cmd) >= 2 && strings.EqualFold(s.Cmd[1], "/c") {
+			return errors.New("original spec cmd must be a direct argv slice, not a shell wrapper")
+		}
+
+	case OriginalTransportHTTP:
+		if strings.TrimSpace(s.BaseURL) == "" {
+			return errors.New(`original spec with transport "http" requires a non-empty base_url`)
+		}
+		if len(s.Cmd) > 0 {
+			return errors.New(`original spec with transport "http" must not set cmd`)
+		}
+		u, err := url.Parse(s.BaseURL)
+		if err != nil {
+			return fmt.Errorf("invalid original spec base_url: %w", err)
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return fmt.Errorf("original spec base_url scheme must be http or https, got %q", u.Scheme)
+		}
+		if u.Host == "" {
+			return errors.New("original spec base_url must include a host")
+		}
+		if u.User != nil {
+			return errors.New("original spec base_url must not contain embedded userinfo")
+		}
+		if u.RawQuery != "" || u.ForceQuery || strings.Contains(s.BaseURL, "?") {
+			return errors.New("original spec base_url must not contain a query string")
+		}
+		if u.Fragment != "" || strings.Contains(s.BaseURL, "#") {
+			return errors.New("original spec base_url must not contain a fragment")
+		}
+
+	default:
+		return fmt.Errorf("invalid original spec transport %q: must be %q or %q", s.Transport, OriginalTransportCLI, OriginalTransportHTTP)
+	}
+
+	if s.Cwd != "" {
+		if filepath.IsAbs(s.Cwd) || strings.HasPrefix(s.Cwd, "/") || strings.HasPrefix(s.Cwd, `\`) {
+			return fmt.Errorf("original spec cwd %q must be relative to workspace root", s.Cwd)
+		}
+		if len(s.Cwd) >= 2 && s.Cwd[1] == ':' && ((s.Cwd[0] >= 'a' && s.Cwd[0] <= 'z') || (s.Cwd[0] >= 'A' && s.Cwd[0] <= 'Z')) {
+			return fmt.Errorf("original spec cwd %q must be relative to workspace root", s.Cwd)
+		}
+		cleaned := path.Clean(strings.ReplaceAll(s.Cwd, `\`, `/`))
+		if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+			return fmt.Errorf("original spec cwd %q must not escape workspace root", s.Cwd)
+		}
+	}
+
+	for _, name := range s.EnvAllowlist {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("original spec env_allowlist entries must not be empty")
+		}
+		if strings.Contains(name, "=") {
+			return fmt.Errorf("original spec env_allowlist entry %q must be a variable name only (must not contain '=')", name)
+		}
+	}
+
+	if s.TimeoutMS < 0 {
+		return fmt.Errorf("original spec timeout_ms must be non-negative, got %d", s.TimeoutMS)
+	}
+
+	return nil
+}
+
 // UnitState defines the 10 lifecycle states of a migration unit.
 type UnitState string
 
@@ -57,6 +172,7 @@ type Unit struct {
 	UnreplayableFields []string        `json:"unreplayable_fields,omitempty"`
 	FallbackCount      int             `json:"fallback_count,omitempty"`
 	LastUpdated        string          `json:"last_updated,omitempty"`
+	Original           *OriginalSpec   `json:"original,omitempty"`
 	Metadata           map[string]any  `json:"metadata,omitempty"`
 }
 

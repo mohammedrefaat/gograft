@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,7 +27,10 @@ func runInit(global *GlobalFlags, args []string, stdout, stderr io.Writer) error
 
 	orderedArgs := reorderArgs(fs, args)
 	if err := fs.Parse(orderedArgs); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	targetDir := "."
@@ -48,8 +52,11 @@ func runInit(global *GlobalFlags, args []string, stdout, stderr io.Writer) error
 		return fmt.Errorf("failed to initialize workspace: %w", err)
 	}
 
-	// Ensure .gitignore also covers capture files for clean doctor runs
+	// Ensure .gitignore also covers capture files and reports for clean doctor runs
 	ensureCaptureGitignore(absPath)
+	if err := ensureReportsGitignore(absPath); err != nil {
+		return fmt.Errorf("failed to update .gitignore for reports: %w", err)
+	}
 
 	fmt.Fprintf(stdout, "Initialized empty gograft workspace in %s\n", store.RootDir())
 	fmt.Fprintf(stdout, "Project:         %s\n", *projectName)
@@ -104,4 +111,42 @@ func ensureCaptureGitignore(repoRoot string) {
 			_ = f.Close()
 		}
 	}
+}
+
+const reportsGitignoreEntry = ".gograft/reports/"
+
+func ensureReportsGitignore(repoRoot string) error {
+	gitignorePath := filepath.Join(repoRoot, state.GitignoreFileName)
+	content, err := os.ReadFile(gitignorePath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+
+	text := string(content)
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == reportsGitignoreEntry || trimmed == ".gograft/reports" {
+			return nil
+		}
+	}
+
+	var entry string
+	if len(text) > 0 && !strings.HasSuffix(text, "\n") {
+		entry = "\n"
+	}
+	if len(text) > 0 {
+		entry += "\n"
+	}
+	entry += "# gograft reports (may contain redacted diffs, scorecards, and fuzz outputs)\n" + reportsGitignoreEntry + "\n"
+
+	f, err := os.OpenFile(gitignorePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to open %s: %w", gitignorePath, err)
+	}
+	defer f.Close()
+
+	if _, err := f.WriteString(entry); err != nil {
+		return fmt.Errorf("failed to append to %s: %w", gitignorePath, err)
+	}
+	return nil
 }

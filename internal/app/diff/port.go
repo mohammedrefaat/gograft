@@ -23,7 +23,7 @@ import (
 type ReplayComparatorPort interface {
 	LoadCases(ctx context.Context, dir, unitID string) ([]*adapterkit.Case, error)
 	LoadRules(ctx context.Context, dir string) (*adapterkit.Rules, error)
-	ReplayCases(ctx context.Context, unitID string, cases []*adapterkit.Case, target string, mode string, jobs int, rules *adapterkit.Rules) (*replay.ReplayReport, error)
+	ReplayCases(ctx context.Context, unitID string, cases []*adapterkit.Case, target string, mode string, jobs int, rules *adapterkit.Rules, allowNetwork bool) (*replay.ReplayReport, error)
 }
 
 // DefaultReplayComparatorPort implements ReplayComparatorPort using internal/replay and state.
@@ -75,12 +75,12 @@ func (p *DefaultReplayComparatorPort) LoadRules(ctx context.Context, dir string)
 }
 
 // ReplayCases drives replay execution against the target URL or binary.
-func (p *DefaultReplayComparatorPort) ReplayCases(ctx context.Context, unitID string, cases []*adapterkit.Case, target string, mode string, jobs int, rules *adapterkit.Rules) (*replay.ReplayReport, error) {
+func (p *DefaultReplayComparatorPort) ReplayCases(ctx context.Context, unitID string, cases []*adapterkit.Case, target string, mode string, jobs int, rules *adapterkit.Rules, allowNetwork bool) (*replay.ReplayReport, error) {
 	var driver adapterkit.Replay
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
 		driver = httpadapter.NewAdapter(httpadapter.WithBaseURL(target))
 	} else {
-		driver = cliadapter.NewAdapter(target)
+		driver = cliadapter.NewAdapter(target, cliadapter.WithAllowNetwork(allowNetwork))
 	}
 
 	hasEffects := mode == comparator.ModeEffectMultiset

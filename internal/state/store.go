@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
@@ -223,22 +224,63 @@ func (s *Store) GetRules() (*adapterkit.Rules, error) {
 	return &r, nil
 }
 
-func (s *Store) unitFilePath(unitID string) string {
-	return filepath.Join(s.unitsDir, unitID+".json")
+// safePath validates an untrusted identifier and resolves it strictly inside baseDir.
+// It rejects empty IDs, null bytes, backslashes, absolute paths, drive prefixes,
+// empty/dot/dot-dot segments, and any path escaping baseDir.
+func safePath(baseDir, id, ext string) (string, error) {
+	if strings.TrimSpace(id) == "" {
+		return "", fmt.Errorf("invalid identifier: cannot be empty")
+	}
+	if strings.ContainsRune(id, 0) {
+		return "", fmt.Errorf("invalid identifier %q: contains null byte", id)
+	}
+	if strings.Contains(id, `\`) {
+		return "", fmt.Errorf("invalid identifier %q: backslashes are not permitted", id)
+	}
+	if filepath.IsAbs(id) || strings.HasPrefix(id, "/") {
+		return "", fmt.Errorf("invalid identifier %q: must be relative", id)
+	}
+	if len(id) >= 2 && id[1] == ':' && ((id[0] >= 'a' && id[0] <= 'z') || (id[0] >= 'A' && id[0] <= 'Z')) {
+		return "", fmt.Errorf("invalid identifier %q: drive prefix not permitted", id)
+	}
+	for _, seg := range strings.Split(id, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("invalid identifier %q: path traversal segment not permitted", id)
+		}
+	}
+
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve base directory: %w", err)
+	}
+	target := filepath.Clean(filepath.Join(absBase, filepath.FromSlash(id)+ext))
+	rel, err := filepath.Rel(absBase, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("invalid identifier %q: resolved path escapes %s", id, baseDir)
+	}
+	return target, nil
 }
 
-func (s *Store) leaseFilePath(unitID string) string {
-	return filepath.Join(s.localDir, unitID+".lease")
+func (s *Store) unitFilePath(unitID string) (string, error) {
+	return safePath(s.unitsDir, unitID, ".json")
 }
 
-func (s *Store) evidenceFilePath(evidenceID string) string {
-	return filepath.Join(s.evidenceDir, evidenceID+".json")
+func (s *Store) leaseFilePath(unitID string) (string, error) {
+	return safePath(s.localDir, unitID, ".lease")
+}
+
+func (s *Store) evidenceFilePath(evidenceID string) (string, error) {
+	return safePath(s.evidenceDir, evidenceID, ".json")
 }
 
 // SaveUnit writes the unit state file under .gograft/units/<id>.json atomically.
 func (s *Store) SaveUnit(u *adapterkit.Unit) error {
 	if u.ID == "" {
 		return fmt.Errorf("cannot save unit with empty ID")
+	}
+	targetPath, err := s.unitFilePath(u.ID)
+	if err != nil {
+		return err
 	}
 	if u.SchemaVersion == "" {
 		u.SchemaVersion = adapterkit.SchemaVersionV1Alpha1
@@ -249,13 +291,118 @@ func (s *Store) SaveUnit(u *adapterkit.Unit) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal unit %s: %w", u.ID, err)
 	}
-	return atomicWriteFile(s.unitFilePath(u.ID), data)
+	return atomicWriteFile(targetPath, data)
+}
+
+// validateOriginalSpecSecrets fails closed if spec.Cmd or spec.BaseURL contains a detected secret literal.
+// Email findings (PII) are excluded, matching internal/audit/secrets.go.
+func validateOriginalSpecSecrets(spec *adapterkit.OriginalSpec) error {
+	check := func(field, value string) error {
+		if value == "" {
+			return nil
+		}
+		for _, f := range redactor.Detect(value) {
+			if f.Kind == redactor.KindEmail {
+				continue
+			}
+			return fmt.Errorf("secret literal (%s) detected in original %s; pass secrets via environment variable name in env_allowlist instead", f.Kind, field)
+		}
+		return nil
+	}
+	for i, tok := range spec.Cmd {
+		if err := check(fmt.Sprintf("cmd[%d]", i), tok); err != nil {
+			return err
+		}
+	}
+	if len(spec.Cmd) > 1 {
+		if err := check("cmd", strings.Join(spec.Cmd, " ")); err != nil {
+			return err
+		}
+	}
+	if err := check("base_url", spec.BaseURL); err != nil {
+		return err
+	}
+	return nil
+}
+
+// cloneOriginalSpec returns a defensive deep copy of spec.
+func cloneOriginalSpec(spec *adapterkit.OriginalSpec) *adapterkit.OriginalSpec {
+	cp := *spec
+	if spec.Cmd != nil {
+		cp.Cmd = append([]string(nil), spec.Cmd...)
+	}
+	if spec.EnvAllowlist != nil {
+		cp.EnvAllowlist = append([]string(nil), spec.EnvAllowlist...)
+	}
+	return &cp
+}
+
+// SetOriginalSpec validates spec (including fail-closed secret scanning), sets u.Original
+// and u.SchemaVersion = "v2" under the unit OS file lock, and writes atomically without
+// altering u.State.
+func (s *Store) SetOriginalSpec(unitID string, spec *adapterkit.OriginalSpec) error {
+	if unitID == "" {
+		return fmt.Errorf("cannot set original spec with empty unit ID")
+	}
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+	if err := validateOriginalSpecSecrets(spec); err != nil {
+		return err
+	}
+
+	targetPath, err := s.unitFilePath(unitID)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("failed to create directory %s: %w", dir, err)
+	}
+
+	lockPath := targetPath + ".lock"
+	fileLock := flock.New(lockPath)
+	if err := fileLock.Lock(); err != nil {
+		return fmt.Errorf("failed to acquire OS file lock for %s: %w", targetPath, err)
+	}
+	defer func() {
+		_ = fileLock.Unlock()
+	}()
+
+	data, err := os.ReadFile(targetPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ErrUnitNotFound
+		}
+		return err
+	}
+
+	var u adapterkit.Unit
+	if err := json.Unmarshal(data, &u); err != nil {
+		return fmt.Errorf("failed to parse unit %s: %w", unitID, err)
+	}
+
+	u.Original = cloneOriginalSpec(spec)
+	if u.Original.RecordedAt == "" {
+		u.Original.RecordedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	u.SchemaVersion = adapterkit.SchemaVersionV2
+	u.LastUpdated = time.Now().UTC().Format(time.RFC3339)
+
+	out, err := json.MarshalIndent(&u, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal unit %s: %w", unitID, err)
+	}
+	return writeTempSyncRename(targetPath, out)
 }
 
 // GetUnit reads the unit state file. If the unit is currently in progress but its local lease has expired,
 // it automatically returns the unit to Ready per ADR-002 and updates persistence.
 func (s *Store) GetUnit(unitID string) (*adapterkit.Unit, error) {
-	path := s.unitFilePath(unitID)
+	path, err := s.unitFilePath(unitID)
+	if err != nil {
+		return nil, err
+	}
 	data, err := atomicReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -321,7 +468,10 @@ func (s *Store) AcquireLease(unitID, owner string, ttl time.Duration) (*Lease, e
 	if ttl <= 0 {
 		ttl = DefaultLeaseTTL
 	}
-	leasePath := s.leaseFilePath(unitID)
+	leasePath, err := s.leaseFilePath(unitID)
+	if err != nil {
+		return nil, err
+	}
 	lockPath := leasePath + ".lock"
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0755); err != nil {
 		return nil, fmt.Errorf("failed to create lease directory: %w", err)
@@ -361,7 +511,10 @@ func (s *Store) AcquireLease(unitID, owner string, ttl time.Duration) (*Lease, e
 
 // GetLease retrieves the current lease for a unit if present.
 func (s *Store) GetLease(unitID string) (*Lease, error) {
-	path := s.leaseFilePath(unitID)
+	path, err := s.leaseFilePath(unitID)
+	if err != nil {
+		return nil, err
+	}
 	data, err := atomicReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -377,7 +530,10 @@ func (s *Store) GetLease(unitID string) (*Lease, error) {
 }
 
 func (s *Store) readLeaseDirect(unitID string) (*Lease, error) {
-	path := s.leaseFilePath(unitID)
+	path, err := s.leaseFilePath(unitID)
+	if err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -405,7 +561,10 @@ func (s *Store) ReleaseLease(unitID, owner string) error {
 }
 
 func (s *Store) removeLease(unitID string) error {
-	path := s.leaseFilePath(unitID)
+	path, err := s.leaseFilePath(unitID)
+	if err != nil {
+		return err
+	}
 	_ = os.Remove(path + ".lock")
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
@@ -424,16 +583,23 @@ func (s *Store) SaveEvidence(ev *adapterkit.Evidence) error {
 	if ev.SchemaVersion == "" {
 		ev.SchemaVersion = adapterkit.SchemaVersionV1Alpha1
 	}
+	targetPath, err := s.evidenceFilePath(ev.EvidenceID)
+	if err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(ev, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal evidence: %w", err)
 	}
-	return atomicWriteFile(s.evidenceFilePath(ev.EvidenceID), data)
+	return atomicWriteFile(targetPath, data)
 }
 
 // GetEvidence retrieves an evidence record by ID.
 func (s *Store) GetEvidence(evidenceID string) (*adapterkit.Evidence, error) {
-	path := s.evidenceFilePath(evidenceID)
+	path, err := s.evidenceFilePath(evidenceID)
+	if err != nil {
+		return nil, err
+	}
 	data, err := atomicReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {

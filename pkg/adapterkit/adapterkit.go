@@ -15,8 +15,16 @@ const SchemaVersionV1Alpha1 = "v1alpha1"
 // DefaultSchemaVersion specifies the active schema version for new workspace files.
 const DefaultSchemaVersion = SchemaVersionV1
 
-// FullProfileVersionV110 is the current version of the 'full' gate profile definition.
+// FullProfileVersionV110 is the legacy v1.1.0 evidence profile definition (superseded by ProfileVersionV120).
+// Deprecated: use CurrentProfileVersion (ProfileVersionV120) for new evidence and validation.
 const FullProfileVersionV110 = "1.1.0"
+
+// ProfileVersionV120 is the evidence profile version introduced after fixing CLI default comparison
+// (Finding F1); required for both 'replay' and 'full' profiles.
+const ProfileVersionV120 = "1.2.0"
+
+// CurrentProfileVersion is the active evidence profile version required for both 'replay' and 'full' profiles.
+const CurrentProfileVersion = ProfileVersionV120
 
 // Stable schema $id references for v1, v2, and v1alpha1 JSON schemas.
 const (

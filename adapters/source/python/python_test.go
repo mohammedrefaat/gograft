@@ -98,7 +98,8 @@ def test_standalone_checksum():
 	return tempDir
 }
 
-// TestPythonAdapter_PassesConformanceSuite runs the official adapterkit conformance suite.
+// TestPythonAdapter_PassesConformanceSuite verifies the conformance suite against the Python adapter,
+// including that unconfigured recording and replay fail closed instead of fabricating results.
 func TestPythonAdapter_PassesConformanceSuite(t *testing.T) {
 	repoDir := createTestPythonRepo(t)
 	adapter := python.NewAdapter()
@@ -121,7 +122,31 @@ func TestPythonAdapter_PassesConformanceSuite(t *testing.T) {
 		StrictReplay: true,
 	}
 
-	conformance.RunSuite(t, adapter, cfg)
+	report := conformance.NewSuite(adapter, cfg).Validate(context.Background())
+	require.NotNil(t, report)
+
+	violationsByCheck := make(map[conformance.CheckName][]string)
+	for _, v := range report.Violations {
+		violationsByCheck[v.Check] = append(violationsByCheck[v.Check], v.Description)
+	}
+
+	// All implemented checks must pass with zero violations.
+	for _, check := range []conformance.CheckName{
+		conformance.CheckMetadata,
+		conformance.CheckDetectionAndEnv,
+		conformance.CheckCapabilities,
+		conformance.CheckFieldSemantics,
+		conformance.CheckAnalysisAndDiscovery,
+		conformance.CheckCoverageLimits,
+	} {
+		assert.Empty(t, violationsByCheck[check], "expected check %s to pass", check)
+	}
+
+	// Recording and unconfigured replay must fail closed rather than fabricate results.
+	require.NotEmpty(t, violationsByCheck[conformance.CheckCaseSchema])
+	assert.Contains(t, violationsByCheck[conformance.CheckCaseSchema][0], "not yet implemented")
+	require.NotEmpty(t, violationsByCheck[conformance.CheckReplayAcrossTransports])
+	assert.Contains(t, violationsByCheck[conformance.CheckReplayAcrossTransports][0], "unconfigured")
 }
 
 func TestASTParser_ImportsAndStructure(t *testing.T) {
@@ -287,10 +312,21 @@ func TestReplayDrivers_SubprocessAndHTTP_Parity(t *testing.T) {
 	ctx := context.Background()
 	unitID := "test-unit"
 
+	sharedExec := func(_ context.Context, _ *adapterkit.Case) (*adapterkit.CaseOutput, error) {
+		return &adapterkit.CaseOutput{
+			StatusCode: 200,
+			ExitCode:   0,
+			Body:       map[string]any{"healthy": true},
+			Stdout:     `{"healthy":true}`,
+		}, nil
+	}
+
 	subDriver := python.NewSubprocessReplayDriver(unitID)
+	subDriver.SetExecutor(sharedExec)
 	defer subDriver.Close()
 
 	httpDriver := python.NewHTTPReplayDriver(unitID)
+	httpDriver.SetExecutor(sharedExec)
 	defer httpDriver.Close()
 
 	testCase := &adapterkit.Case{
@@ -301,7 +337,7 @@ func TestReplayDrivers_SubprocessAndHTTP_Parity(t *testing.T) {
 		Runtime:        "python",
 		CapturedAt:     time.Now().UTC().Format(time.RFC3339),
 		Input:          adapterkit.CaseInput{Method: "GET", Path: "/api/health"},
-		ExpectedOutput: adapterkit.CaseOutput{StatusCode: 200, Body: map[string]any{"status": "ok"}},
+		ExpectedOutput: adapterkit.CaseOutput{StatusCode: 200, Body: map[string]any{"healthy": true}},
 	}
 
 	subOut, err := subDriver.ExecuteCase(ctx, testCase)
@@ -315,6 +351,99 @@ func TestReplayDrivers_SubprocessAndHTTP_Parity(t *testing.T) {
 	assert.Equal(t, subOut.Body, httpOut.Body)
 	assert.Equal(t, subOut.Stdout, httpOut.Stdout)
 	assert.Equal(t, subOut.Stderr, httpOut.Stderr)
+}
+
+func TestPythonAdapter_FailClosedWhenUnconfigured(t *testing.T) {
+	ctx := context.Background()
+	adapter := python.NewAdapter()
+
+	t.Run("RecordCases fails closed", func(t *testing.T) {
+		cases, err := adapter.RecordCases(ctx, "billing", []adapterkit.CaseInput{
+			{Method: "POST", Path: "/charge"},
+		})
+		require.Error(t, err)
+		assert.Nil(t, cases)
+		assert.Contains(t, err.Error(), "not yet implemented")
+	})
+
+	sampleCase := &adapterkit.Case{
+		SchemaVersion: adapterkit.SchemaVersionV1Alpha1,
+		CaseID:        "case-fail-closed-01",
+		UnitID:        "auth",
+		Kind:          adapterkit.KindHappy,
+		Runtime:       "python",
+		CapturedAt:    time.Now().UTC().Format(time.RFC3339),
+		Input:         adapterkit.CaseInput{Method: "GET", Path: "/total"},
+		ExpectedOutput: adapterkit.CaseOutput{
+			StatusCode: 200,
+			Body:       map[string]any{"total": 100},
+		},
+	}
+
+	drivers, err := adapter.CreateReplayDrivers(ctx, "auth")
+	require.NoError(t, err)
+	singleDriver, err := adapter.CreateReplayDriver(ctx, "auth")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name      string
+		driver    adapterkit.Replay
+		testCase  *adapterkit.Case
+		errSubstr string
+	}{
+		{
+			name:      "direct subprocess driver unconfigured",
+			driver:    python.NewSubprocessReplayDriver("auth"),
+			testCase:  sampleCase,
+			errSubstr: "unconfigured",
+		},
+		{
+			name:      "direct http driver unconfigured",
+			driver:    python.NewHTTPReplayDriver("auth"),
+			testCase:  sampleCase,
+			errSubstr: "unconfigured",
+		},
+		{
+			name:      "adapter CreateReplayDriver unconfigured",
+			driver:    singleDriver,
+			testCase:  sampleCase,
+			errSubstr: "unconfigured",
+		},
+		{
+			name:      "adapter CreateReplayDrivers subprocess unconfigured",
+			driver:    drivers[adapterkit.TransportSubprocess],
+			testCase:  sampleCase,
+			errSubstr: "unconfigured",
+		},
+		{
+			name:      "adapter CreateReplayDrivers http unconfigured",
+			driver:    drivers[adapterkit.TransportHTTP],
+			testCase:  sampleCase,
+			errSubstr: "unconfigured",
+		},
+		{
+			name:      "subprocess driver nil case",
+			driver:    python.NewSubprocessReplayDriver("auth"),
+			testCase:  nil,
+			errSubstr: "nil case",
+		},
+		{
+			name:      "http driver nil case",
+			driver:    python.NewHTTPReplayDriver("auth"),
+			testCase:  nil,
+			errSubstr: "nil case",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			defer tc.driver.Close()
+			out, err := tc.driver.ExecuteCase(ctx, tc.testCase)
+			require.Error(t, err)
+			assert.Nil(t, out)
+			assert.Contains(t, err.Error(), tc.errSubstr)
+		})
+	}
 }
 
 func TestDetectorAndEnvironmentChecker(t *testing.T) {

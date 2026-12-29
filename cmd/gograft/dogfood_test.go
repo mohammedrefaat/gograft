@@ -286,6 +286,7 @@ func TestDogfood_PaymentsServiceMigration(t *testing.T) {
 	assert.Equal(t, adapterkit.StateRecorded, uRecorded.State)
 
 	// 6. Verify unit using 'gograft verify pkg/currency --profile=replay --target=...'
+	initTestGitRepo(t, tempDir)
 	stdout.Reset()
 	stderr.Reset()
 	err = runCLI([]string{

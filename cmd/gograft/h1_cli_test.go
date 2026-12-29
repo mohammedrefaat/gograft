@@ -390,6 +390,7 @@ func TestCLI_DogfoodService_EndToEnd(t *testing.T) {
 		}
 		u.Metadata["target"] = matchingServer.URL
 		require.NoError(t, store.SaveUnit(u))
+		initTestGitRepo(t, tempDir)
 
 		stdout.Reset()
 		stderr.Reset()

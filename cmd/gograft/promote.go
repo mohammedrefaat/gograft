@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,7 +25,10 @@ func runPromote(global *GlobalFlags, args []string, stdout, stderr io.Writer) er
 	dirFlag := fs.String("dir", ".", "Path to workspace repository root")
 
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitErrorf(ExitCodeUsage, "%w", err)
 	}
 
 	unitID := *unitIDFlag
@@ -32,7 +36,7 @@ func runPromote(global *GlobalFlags, args []string, stdout, stderr io.Writer) er
 		unitID = fs.Arg(0)
 	}
 	if unitID == "" {
-		return fmt.Errorf("unit ID is required (e.g. 'gograft promote <unit>')")
+		return exitErrorf(ExitCodeUsage, "unit ID is required (e.g. 'gograft promote <unit>')")
 	}
 
 	absPath, err := filepath.Abs(*dirFlag)

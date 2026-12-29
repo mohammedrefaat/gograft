@@ -6,12 +6,13 @@ import (
 
 // Input defines the parameters for the diff use-case.
 type Input struct {
-	UnitID     string `json:"unit_id"`
-	Target     string `json:"target"`
-	Mode       string `json:"mode"`
-	Jobs       int    `json:"jobs"`
-	Dir        string `json:"dir"`
-	CaseFilter string `json:"case_filter"`
+	UnitID       string `json:"unit_id"`
+	Target       string `json:"target"`
+	Mode         string `json:"mode"`
+	Jobs         int    `json:"jobs"`
+	Dir          string `json:"dir"`
+	CaseFilter   string `json:"case_filter"`
+	AllowNetwork bool   `json:"allow_network,omitempty"`
 }
 
 // MismatchDetail provides structured details of a behavioral discrepancy in a case.

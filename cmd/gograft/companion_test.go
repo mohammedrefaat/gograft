@@ -124,13 +124,13 @@ func TestCLI_Refresh(t *testing.T) {
 		"--dir=" + wsDir,
 		"--json",
 	}, &stdout, &stderr)
-	require.NoError(t, err)
-
-	var out companion.RefreshOutput
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out))
-	assert.Equal(t, unitID, out.UnitID)
-	assert.Equal(t, 2, out.CasesRefreshed)
-	assert.Equal(t, "clean", out.DiffStatus)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not supported")
+	assert.Contains(t, err.Error(), "gograft record")
+	assert.Contains(t, err.Error(), "gograft replay")
+	assert.Contains(t, err.Error(), "gograft diff")
+	assert.Contains(t, err.Error(), "gograft gate")
+	assert.NotContains(t, stdout.String(), `"clean"`)
 }
 
 func TestCLI_Clean(t *testing.T) {
@@ -174,7 +174,10 @@ func TestCLI_Report(t *testing.T) {
 	}, &stdoutMD, &stderrMD)
 	require.NoError(t, err)
 	assert.Contains(t, stdoutMD.String(), "# Migration Report: pkg/billing")
-	assert.Contains(t, stdoutMD.String(), "Benchmark Comparison")
+	assert.Contains(t, stdoutMD.String(), "Replay Pass Rate: not run")
+	assert.Contains(t, stdoutMD.String(), "Not run — no persisted benchmark report")
+	assert.NotContains(t, stdoutMD.String(), "clean")
+	assert.NotContains(t, stdoutMD.String(), "3.4")
 
 	// 2. JSON report
 	var stdoutJSON, stderrJSON bytes.Buffer
@@ -191,8 +194,10 @@ func TestCLI_Report(t *testing.T) {
 	assert.Equal(t, unitID, rep.UnitID)
 	assert.Equal(t, "Verified", rep.State)
 	assert.Equal(t, 2, rep.CasesCount)
-	assert.Equal(t, "clean", rep.DiffStatus)
-	assert.NotNil(t, rep.Benchmark)
+	assert.Equal(t, "not run", rep.DiffStatus)
+	assert.Equal(t, "not run", rep.GateStatus)
+	assert.Zero(t, rep.ReplayPassRate)
+	assert.Nil(t, rep.Benchmark)
 }
 
 func TestCLI_Map(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/mohammedrefaat/gograft/internal/app/diff"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 )
 
 func runDiff(global *GlobalFlags, args []string, stdout, stderr io.Writer) error {
@@ -103,21 +104,26 @@ Exit Codes:
 		return exitErrorf(ExitCodeInternal, "diff error: %w", err)
 	}
 
-	var buf bytes.Buffer
 	if *jsonOutput {
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return exitErrorf(ExitCodeInternal, "failed to serialize json output: %w", err)
 		}
-		buf.Write(data)
-		buf.WriteString("\n")
+		redacted, err := redactor.RedactJSONBytes(data, "  ")
+		if err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact json output: %w", err)
+		}
+		_, _ = stdout.Write(redacted)
+		fmt.Fprintln(stdout)
 	} else {
+		var buf bytes.Buffer
 		formatDiffOutput(&buf, out)
+		if err := redactor.WriteRedactedString(stdout, buf.String()); err != nil {
+			return exitErrorf(ExitCodeInternal, "failed to redact diff output: %w", err)
+		}
 	}
 
-	_, _ = io.Copy(stdout, &buf)
-
-	if !out.Passed || out.Mismatched > 0 {
+	if !out.Passed || out.Mismatched > 0 || len(out.Mismatches) > 0 || out.TotalCases == 0 {
 		return exitErrorf(ExitCodeFail, "%s", out.Summary)
 	}
 
@@ -131,8 +137,12 @@ func formatDiffOutput(w io.Writer, out *diff.Output) {
 	}
 	fmt.Fprintf(w, "Total Cases: %d | Matched: %d | Mismatched: %d\n\n", out.TotalCases, out.Matched, out.Mismatched)
 
-	if out.Mismatched > 0 {
-		fmt.Fprintf(w, "Mismatches Detected (%d):\n", out.Mismatched)
+	if out.Mismatched > 0 || len(out.Mismatches) > 0 {
+		count := out.Mismatched
+		if len(out.Mismatches) > count {
+			count = len(out.Mismatches)
+		}
+		fmt.Fprintf(w, "Mismatches Detected (%d):\n", count)
 		for _, m := range out.Mismatches {
 			fmt.Fprintf(w, "  [FAIL] Case %s: %s\n", m.CaseID, m.Message)
 			for _, d := range m.Diffs {

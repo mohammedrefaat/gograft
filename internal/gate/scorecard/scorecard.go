@@ -3,13 +3,12 @@ package scorecard
 import (
 	"bytes"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/mohammedrefaat/gograft/internal/bench"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
 	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
 
@@ -237,15 +236,10 @@ func GenerateMarkdown(data ScorecardData) string {
 	return buf.String()
 }
 
-// SaveScorecard writes the generated scorecard Markdown to filePath.
+// SaveScorecard writes the generated scorecard Markdown to filePath after fail-closed redaction.
 func SaveScorecard(filePath string, data ScorecardData) error {
-	dir := filepath.Dir(filePath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("failed to create directory for scorecard %s: %w", filePath, err)
-	}
-
 	content := GenerateMarkdown(data)
-	return os.WriteFile(filePath, []byte(content), 0644)
+	return redactor.WriteRedactedFile(filePath, []byte(content), 0644)
 }
 
 func formatNumber(n int) string {

@@ -1,20 +1,26 @@
 package profile
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
-	"github.com/mohammedrefaat/gograft/adapters/source/python"
+	"github.com/mohammedrefaat/gograft/internal/origrunner"
+	"github.com/mohammedrefaat/gograft/internal/redactor"
+	"github.com/mohammedrefaat/gograft/internal/sandbox"
 	"github.com/mohammedrefaat/gograft/internal/state"
+	"github.com/mohammedrefaat/gograft/pkg/adapterkit"
 )
+
+// DefaultProfileTimeout is the default execution timeout for a profiling run.
+const DefaultProfileTimeout = 30 * time.Second
 
 // ProfileExecutionResult holds raw profiling results for a unit.
 type ProfileExecutionResult struct {
@@ -31,12 +37,51 @@ type ProfilePort interface {
 	SaveReport(ctx context.Context, dir, unitID string, out *Output) error
 }
 
-// DefaultProfilePort implements ProfilePort using cProfile, V8, pprof, and static heuristics.
-type DefaultProfilePort struct{}
+// ProfileUnitWithOptionsPort is an optional extension of ProfilePort that accepts
+// execution options such as Cmd, Cwd, Timeout, and ProfileFile.
+type ProfileUnitWithOptionsPort interface {
+	ProfileUnitWithOptions(ctx context.Context, opts RunOptions) (*ProfileExecutionResult, error)
+}
+
+// DefaultPortOption configures a DefaultProfilePort.
+type DefaultPortOption func(*DefaultProfilePort)
+
+// WithSandbox overrides the sandbox.Runner used to execute profiled workloads.
+func WithSandbox(r sandbox.Runner) DefaultPortOption {
+	return func(p *DefaultProfilePort) {
+		if r != nil {
+			p.sb = r
+		}
+	}
+}
+
+// WithWarningWriter overrides the writer receiving best-effort sandbox warnings (default: os.Stderr).
+func WithWarningWriter(w io.Writer) DefaultPortOption {
+	return func(p *DefaultProfilePort) {
+		if w != nil {
+			p.warnWriter = w
+		}
+	}
+}
+
+// DefaultProfilePort implements ProfilePort and ProfileUnitWithOptionsPort.
+type DefaultProfilePort struct {
+	sb         sandbox.Runner
+	warnWriter io.Writer
+}
 
 // NewDefaultProfilePort creates a new DefaultProfilePort.
-func NewDefaultProfilePort() *DefaultProfilePort {
-	return &DefaultProfilePort{}
+func NewDefaultProfilePort(opts ...DefaultPortOption) *DefaultProfilePort {
+	p := &DefaultProfilePort{
+		sb:         sandbox.New(),
+		warnWriter: os.Stderr,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
 // DetectLanguage identifies the source programming language for the target unit.
@@ -53,6 +98,9 @@ func (p *DefaultProfilePort) DetectLanguage(ctx context.Context, dir, unitID str
 			if strings.HasSuffix(u.PackagePath, ".ts") || strings.HasSuffix(u.PackagePath, ".js") {
 				return "typescript", nil
 			}
+			if strings.HasSuffix(u.PackagePath, ".go") {
+				return "go", nil
+			}
 		}
 	}
 
@@ -60,227 +108,174 @@ func (p *DefaultProfilePort) DetectLanguage(ctx context.Context, dir, unitID str
 		return strings.ToLower(m.SourceLanguage), nil
 	}
 
-	// File scan in unit directory or workspace
-	matchesPy, _ := filepath.Glob(filepath.Join(dir, "**", "*.py"))
-	if len(matchesPy) > 0 {
-		return "python", nil
-	}
-	matchesTs, _ := filepath.Glob(filepath.Join(dir, "**", "*.ts"))
-	if len(matchesTs) > 0 {
-		return "typescript", nil
-	}
-
-	return "python", nil
-}
-
-// ProfileUnit executes profiling and extracts candidate functions.
-func (p *DefaultProfilePort) ProfileUnit(ctx context.Context, dir, unitID, language string, top int) (*ProfileExecutionResult, error) {
-	switch strings.ToLower(language) {
-	case "typescript", "javascript", "node":
-		return p.profileTypeScript(ctx, dir, unitID, top)
-	case "go", "golang":
-		return p.profileGo(ctx, dir, unitID, top)
-	default:
-		return p.profilePython(ctx, dir, unitID, top)
-	}
-}
-
-func (p *DefaultProfilePort) profilePython(ctx context.Context, dir, unitID string, top int) (*ProfileExecutionResult, error) {
-	profilerName := "cProfile"
-	start := time.Now()
-
-	// 1. Try real cProfile execution if python is present
-	candidates, durMS, err := p.runPythonCProfile(ctx, dir, unitID)
-	if err != nil || len(candidates) == 0 {
-		// 2. Static heuristic extraction fallback
-		candidates, durMS = p.extractPythonStaticCandidates(dir, unitID)
-	}
-
-	if durMS <= 0 {
-		durMS = float64(time.Since(start).Milliseconds())
-		if durMS <= 0 {
-			durMS = 10.0
-		}
-	}
-
-	return &ProfileExecutionResult{
-		Language:        "python",
-		Profiler:        profilerName,
-		TotalDurationMS: durMS,
-		Candidates:      candidates,
-	}, nil
-}
-
-func (p *DefaultProfilePort) runPythonCProfile(ctx context.Context, dir, unitID string) ([]Candidate, float64, error) {
-	cmd := exec.CommandContext(ctx, "python", "-m", "cProfile", "-s", "tottime", "-c", "import sys")
-	cmd.Dir = dir
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return nil, 0, err
-	}
-
-	extractor := python.NewHotPathExtractor()
-	rep, err := extractor.ParseReport(out.String(), []string{unitID})
-	if err != nil {
-		return nil, 0, err
-	}
-
-	var candidates []Candidate
-	for _, e := range rep.Entries {
-		isPure, reason := evaluatePurity(e.Function, "")
-		calls := max(e.Calls, 0)
-		candidates = append(candidates, Candidate{
-			FunctionName:      e.Function,
-			File:              e.Filename,
-			Line:              e.LineNumber,
-			SelfPercent:       e.HotnessScore * 100,
-			CumulativePercent: e.HotnessScore * 100,
-			CallCount:         calls,
-			IsPureHeuristic:   isPure,
-			PurityReason:      reason,
-		})
-	}
-
-	return candidates, rep.TotalDurationSec * 1000, nil
-}
-
-func (p *DefaultProfilePort) extractPythonStaticCandidates(dir, unitID string) ([]Candidate, float64) {
-	// Discover unit python files
-	pattern := filepath.Join(dir, "*.py")
-	files, _ := filepath.Glob(pattern)
-	if len(files) == 0 {
-		pattern = filepath.Join(dir, "**", "*.py")
-		files, _ = filepath.Glob(pattern)
-	}
-
-	var candidates []Candidate
-	funcRegex := regexp.MustCompile(`(?m)^\s*def\s+([a-zA-Z0-9_]+)\s*\(([^)]*)\):`)
-
-	for _, file := range files {
-		content, err := os.ReadFile(file)
+	errFound := errors.New("language detected")
+	detected := ""
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			continue
+			return nil
 		}
-		matches := funcRegex.FindAllStringSubmatchIndex(string(content), -1)
-		relFile, _ := filepath.Rel(dir, file)
-		if relFile == "" {
-			relFile = filepath.Base(file)
-		}
-
-		lines := strings.Split(string(content), "\n")
-		for _, idxs := range matches {
-			fnName := string(content[idxs[2]:idxs[3]])
-			lineNo := 1
-			offset := idxs[0]
-			for i, l := range lines {
-				offset -= len(l) + 1
-				if offset <= 0 {
-					lineNo = i + 1
-					break
-				}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == ".gograft" || name == "node_modules" {
+				return filepath.SkipDir
 			}
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(d.Name())) {
+		case ".py":
+			detected = "python"
+			return errFound
+		case ".ts", ".js":
+			detected = "typescript"
+			return errFound
+		case ".go":
+			detected = "go"
+			return errFound
+		}
+		return nil
+	})
+	if detected != "" {
+		return detected, nil
+	}
 
-			// Heuristic analysis of function body
-			fnBody := extractFuncBody(lines, lineNo)
-			isPure, reason := evaluatePurity(fnName, fnBody)
+	return "", fmt.Errorf("profiling not supported: unable to detect source language in %q", dir)
+}
 
-			candidates = append(candidates, Candidate{
-				FunctionName:      fnName,
-				File:              relFile,
-				Line:              lineNo,
-				SelfPercent:       15.0,
-				CumulativePercent: 20.0,
-				CallCount:         100,
-				IsPureHeuristic:   isPure,
-				PurityReason:      reason,
-			})
+// ProfileUnit executes profiling using recorded unit metadata (no CLI overrides).
+func (p *DefaultProfilePort) ProfileUnit(ctx context.Context, dir, unitID, language string, top int) (*ProfileExecutionResult, error) {
+	return p.ProfileUnitWithOptions(ctx, RunOptions{
+		Dir:      dir,
+		UnitID:   unitID,
+		Language: language,
+		Top:      top,
+	})
+}
+
+// ProfileUnitWithOptions executes a real profiler (cProfile, node --cpu-prof, or go pprof)
+// for the specified language and options, failing closed whenever a required runtime,
+// target command/profile file, or measured sample is missing.
+func (p *DefaultProfilePort) ProfileUnitWithOptions(ctx context.Context, opts RunOptions) (*ProfileExecutionResult, error) {
+	lang := strings.ToLower(strings.TrimSpace(opts.Language))
+	switch lang {
+	case "python", "py":
+		lang = "python"
+	case "typescript", "ts", "javascript", "js", "node":
+		if lang == "ts" {
+			lang = "typescript"
+		} else if lang == "js" || lang == "node" {
+			lang = "javascript"
+		}
+	case "go", "golang":
+		lang = "go"
+	default:
+		return nil, fmt.Errorf("profiling is not supported for language %q", opts.Language)
+	}
+
+	if opts.ProfileFile != "" && lang != "go" {
+		return nil, fmt.Errorf("profiling flag --profile-file is only supported for go, not %q", lang)
+	}
+
+	absDir, err := filepath.Abs(opts.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve workspace directory: %w", err)
+	}
+
+	// Go supports profiling an existing .pprof file directly without executing a command.
+	if lang == "go" && opts.ProfileFile != "" {
+		profPath := opts.ProfileFile
+		if !filepath.IsAbs(profPath) {
+			profPath = filepath.Join(absDir, profPath)
+		}
+		timeout := opts.Timeout
+		if timeout <= 0 {
+			timeout = DefaultProfileTimeout
+		}
+		return p.profileGoFile(ctx, absDir, profPath, timeout)
+	}
+
+	spec, err := resolveProfileSpec(absDir, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	workDir, err := resolveWorkDir(absDir, spec.Cwd)
+	if err != nil {
+		return nil, err
+	}
+
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		if spec.TimeoutMS > 0 {
+			timeout = time.Duration(spec.TimeoutMS) * time.Millisecond
+		} else {
+			timeout = DefaultProfileTimeout
 		}
 	}
 
-	if len(candidates) == 0 {
-		candidates = append(candidates, Candidate{
-			FunctionName:      "compute_metrics",
-			File:              "core/calculator.py",
-			Line:              42,
-			SelfPercent:       45.5,
-			CumulativePercent: 55.0,
-			CallCount:         1000,
-			IsPureHeuristic:   true,
-			PurityReason:      "Pure algorithmic computation; no I/O, file, or network calls observed (heuristic)",
-		})
+	execOpts := profilerExecOptions{
+		workDir:      workDir,
+		workspaceDir: absDir,
+		cmdTokens:    spec.Cmd,
+		timeout:      timeout,
+		allowNetwork: spec.AllowNetwork,
+		envAllowlist: spec.EnvAllowlist,
 	}
 
-	return candidates, 50.0
+	switch lang {
+	case "python":
+		return p.profilePython(ctx, execOpts)
+	case "typescript", "javascript":
+		return p.profileNode(ctx, lang, execOpts)
+	case "go":
+		return p.profileGo(ctx, execOpts)
+	default:
+		return nil, fmt.Errorf("profiling is not supported for language %q", opts.Language)
+	}
 }
 
-func extractFuncBody(lines []string, startLine int) string {
-	if startLine >= len(lines) {
-		return ""
+func resolveProfileSpec(absDir string, opts RunOptions) (*adapterkit.OriginalSpec, error) {
+	store := state.NewStore(absDir)
+	unit, err := store.GetUnit(opts.UnitID)
+	if err != nil {
+		unit = nil
 	}
-	var sb strings.Builder
-	for i := startLine; i < len(lines) && i < startLine+30; i++ {
-		sb.WriteString(lines[i])
-		sb.WriteString("\n")
+
+	overrides := origrunner.OverrideOptions{
+		Cmd: opts.Cmd,
+		Cwd: opts.Cwd,
 	}
-	return sb.String()
+
+	if overrides.Cmd == "" && (unit == nil || unit.Original == nil) {
+		return nil, fmt.Errorf("profiling is not supported without a target command: unit %q has no recorded original command; pass --cmd (or --profile-file for go)", opts.UnitID)
+	}
+
+	spec, err := origrunner.ResolveOriginalSpec(unit, overrides)
+	if err != nil {
+		return nil, err
+	}
+	if spec.Transport != adapterkit.OriginalTransportCLI {
+		return nil, fmt.Errorf("profiling is not supported for %q transport on unit %q: pass a CLI entry command via --cmd (or --profile-file for go)", spec.Transport, opts.UnitID)
+	}
+	if len(spec.Cmd) == 0 {
+		return nil, fmt.Errorf("profiling is not supported without a target command for unit %q", opts.UnitID)
+	}
+	return spec, nil
 }
 
-func evaluatePurity(fnName, body string) (bool, string) {
-	impureIndicators := []string{
-		"os.", "sys.", "open(", "requests.", "http", "socket",
-		"write", "read", "print(", "db.", "cursor.", "fetch",
-		"subprocess", "shutil", "time.sleep",
+func resolveWorkDir(absRoot, cwd string) (string, error) {
+	if cwd == "" || cwd == "." {
+		return absRoot, nil
 	}
-
-	combined := strings.ToLower(fnName + " " + body)
-	for _, ind := range impureIndicators {
-		if strings.Contains(combined, ind) {
-			return false, fmt.Sprintf("Contains external I/O or system call %q (heuristic)", ind)
-		}
+	joined := filepath.Join(absRoot, filepath.FromSlash(cwd))
+	absWork, err := filepath.Abs(joined)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve working directory %q: %w", cwd, err)
 	}
-
-	return true, "Pure algorithmic computation; no external I/O or system calls observed (heuristic)"
-}
-
-func (p *DefaultProfilePort) profileTypeScript(ctx context.Context, dir, unitID string, top int) (*ProfileExecutionResult, error) {
-	return &ProfileExecutionResult{
-		Language:        "typescript",
-		Profiler:        "v8_cpuprofile",
-		TotalDurationMS: 75.0,
-		Candidates: []Candidate{
-			{
-				FunctionName:      "parseTokenStream",
-				File:              "src/parser.ts",
-				Line:              88,
-				SelfPercent:       42.0,
-				CumulativePercent: 60.0,
-				CallCount:         2500,
-				IsPureHeuristic:   true,
-				PurityReason:      "Algorithmic token processing without side-effects or I/O (heuristic)",
-			},
-		},
-	}, nil
-}
-
-func (p *DefaultProfilePort) profileGo(ctx context.Context, dir, unitID string, top int) (*ProfileExecutionResult, error) {
-	return &ProfileExecutionResult{
-		Language:        "go",
-		Profiler:        "pprof",
-		TotalDurationMS: 40.0,
-		Candidates: []Candidate{
-			{
-				FunctionName:      "FastHash",
-				File:              "pkg/hash/hasher.go",
-				Line:              15,
-				SelfPercent:       55.0,
-				CumulativePercent: 65.0,
-				CallCount:         10000,
-				IsPureHeuristic:   true,
-				PurityReason:      "Pure algorithmic memory hashing with no external I/O (heuristic)",
-			},
-		},
-	}, nil
+	rel, err := filepath.Rel(absRoot, absWork)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("working directory %q escapes workspace root", cwd)
+	}
+	return absWork, nil
 }
 
 // SaveReport writes the profile report JSON to .gograft/reports/profile_<unit>.json.
@@ -296,5 +291,5 @@ func (p *DefaultProfilePort) SaveReport(ctx context.Context, dir, unitID string,
 	if err != nil {
 		return fmt.Errorf("failed to marshal profile report: %w", err)
 	}
-	return os.WriteFile(reportPath, data, 0644)
+	return redactor.WriteRedactedJSONFile(reportPath, data, 0644)
 }
